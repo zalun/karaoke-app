@@ -55,7 +55,7 @@ brag-output/
 # TypeScript build info
 *.tsbuildinfo
 
-# Ralph (autonomous development loop)
+# Ralph (autonomous development loop, no longer used)
 .call_count
 .circuit_breaker_history
 .circuit_breaker_state
@@ -77,3 +77,11 @@ openspec/changes/*
 
 WORKFLOW.md
 .claude/skills/review-pr
+
+# Private planning docs and Ralph (kept local only)
+plan/
+ralph/
+@AGENT.md
+@fix_plan.md
+PROMPT.md
+logs/

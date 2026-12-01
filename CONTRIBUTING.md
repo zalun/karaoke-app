@@ -59,7 +59,6 @@ npm run tauri dev
 │       ├── commands/       # Tauri IPC commands
 │       ├── db/             # SQLite database
 │       └── services/       # Backend services
-├── plan/                   # Design documents & roadmap
 └── CLAUDE.md               # Technical reference for AI assistants
 ```
 
@@ -313,7 +312,7 @@ If applicable, add screenshots.
 
 We welcome feature suggestions! Please:
 
-1. **Check existing issues** and the [roadmap](plan/) first
+1. **Check existing issues** first
 2. **Create an issue** with:
    - Clear use case explanation
    - Proposed solution (if you have one)
@@ -324,7 +323,6 @@ We welcome feature suggestions! Please:
 
 - **Questions:** Open a [Discussion](https://github.com/zalun/karaoke-app/discussions) or issue
 - **Documentation:** See [CLAUDE.md](CLAUDE.md) for technical details
-- **Roadmap:** Check [plan/](plan/) for upcoming features
 
 ---
 
