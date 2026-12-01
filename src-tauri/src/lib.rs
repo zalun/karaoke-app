@@ -223,6 +223,20 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default();
 
+    // Windows and Linux open a deep link (the OAuth callback) in a new process. This plugin
+    // hands the URL to the running instance, which holds the pending OAuth state, and fires
+    // its on_open_url handler. It must be the first plugin registered.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            info!("Second instance started; focusing the main window");
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+
     // Localhost plugin serves app over HTTP on macOS/Linux (fixes YouTube embed)
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
