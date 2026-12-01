@@ -257,7 +257,8 @@ mod tests {
     // Real-keychain tests for the chunked storage. They use their own service name, so
     // they never touch the app's stored session. Run them with
     // `cargo test chunked_ -- --ignored`; a bare `--ignored` also runs
-    // `test_store_and_retrieve_tokens`, which clears the app's real session.
+    // `test_store_and_retrieve_tokens`, which clears the app's real session
+    // (CI runs it too, since a runner has no session).
     const TEST_SERVICE: &str = "app.homekaraoke.test";
     // Each test uses its own key, because tests run in parallel.
     const TEST_KEY: &str = "chunk_test";
@@ -273,6 +274,8 @@ mod tests {
     #[test]
     #[ignore]
     fn chunked_store_round_trips_shrinks_and_clears() {
+        // Start clean in case an earlier failed run left entries behind.
+        delete_chunks_from(TEST_SERVICE, TEST_KEY, 0).unwrap();
         let long: String = ('a'..='z').cycle().take(2500).collect();
         store_chunked(TEST_SERVICE, TEST_KEY, &long).unwrap();
         assert!(chunk_exists(2));
@@ -293,8 +296,11 @@ mod tests {
     #[test]
     #[ignore]
     fn chunked_read_accepts_a_token_stored_before_chunking() {
-        // Earlier versions stored the whole token in one entry, which macOS allows.
-        let legacy: String = "x".repeat(1448);
+        delete_chunks_from(TEST_SERVICE, LEGACY_TEST_KEY, 0).unwrap();
+        // Earlier versions stored the whole token in one entry. The value is longer than
+        // CHUNK_CHARS but fits one Windows credential (1280 UTF-16 units), so the test
+        // runs on every platform.
+        let legacy: String = "x".repeat(1200);
         Entry::new(TEST_SERVICE, LEGACY_TEST_KEY).unwrap().set_password(&legacy).unwrap();
         assert_eq!(get_chunked(TEST_SERVICE, LEGACY_TEST_KEY).unwrap().as_deref(), Some(legacy.as_str()));
         delete_chunks_from(TEST_SERVICE, LEGACY_TEST_KEY, 0).unwrap();
