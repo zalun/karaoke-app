@@ -1,0 +1,43 @@
+name: Windows Keychain Tests
+
+# Runs the real-keychain chunk tests against Windows Credential Manager, whose
+# per-credential size limit is the reason tokens are stored in chunks (#257).
+# Also compiles the Windows-only code paths, which no other PR job builds.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src-tauri/**'
+      - '.github/workflows/windows-keychain.yml'
+  workflow_dispatch:
+
+jobs:
+  keychain:
+    timeout-minutes: 45
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # generate_context! embeds ../dist at compile time; the tests do not need the real frontend.
+      - name: Create placeholder frontend
+        shell: bash
+        run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
+
+      - name: Unit tests
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      - name: Credential Manager chunk tests
+        working-directory: src-tauri
+        run: cargo test --lib chunked_ -- --ignored

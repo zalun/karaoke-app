@@ -255,7 +255,9 @@ mod tests {
     }
 
     // Real-keychain tests for the chunked storage. They use their own service name, so
-    // they never touch the app's stored session. Run with `cargo test -- --ignored`.
+    // they never touch the app's stored session. Run them with
+    // `cargo test chunked_ -- --ignored`; a bare `--ignored` also runs
+    // `test_store_and_retrieve_tokens`, which clears the app's real session.
     const TEST_SERVICE: &str = "app.homekaraoke.test";
     // Each test uses its own key, because tests run in parallel.
     const TEST_KEY: &str = "chunk_test";
