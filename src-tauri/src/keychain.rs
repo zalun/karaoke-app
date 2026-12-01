@@ -265,10 +265,11 @@ mod tests {
     const LEGACY_TEST_KEY: &str = "chunk_test_legacy";
 
     fn chunk_exists(index: usize) -> bool {
-        Entry::new(TEST_SERVICE, &chunk_key(TEST_KEY, index))
-            .unwrap()
-            .get_password()
-            .is_ok()
+        match Entry::new(TEST_SERVICE, &chunk_key(TEST_KEY, index)).unwrap().get_password() {
+            Ok(_) => true,
+            Err(keyring::Error::NoEntry) => false,
+            Err(e) => panic!("Failed to read chunk {index}: {e}"),
+        }
     }
 
     #[test]
