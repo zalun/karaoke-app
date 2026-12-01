@@ -6,6 +6,10 @@
 //! and adds no Linux store feature, so `keyring` falls back to its mock store, which
 //! its own docs describe as non-persistent. Read from the manifest, not yet confirmed
 //! on a Linux build. See issue #240.
+//!
+//! The access and refresh tokens are stored in chunks of at most `CHUNK_CHARS`
+//! characters, under the account names `access_token`, `access_token.1`, and so on,
+//! because Windows caps the size of one credential (#257). `expires_at` is one entry.
 
 use keyring::Entry;
 use log::{debug, error, info};
@@ -45,8 +49,9 @@ pub struct AuthTokens {
 
 /// Longest value, in characters, stored in one keychain entry. Windows Credential Manager
 /// holds at most 2560 bytes per credential and `keyring` writes passwords as UTF-16, so a
-/// single entry fits 1280 characters. A Supabase access token from a Google sign-in is
-/// longer than that (#257), so tokens are split across several entries.
+/// single entry fits 1280 UTF-16 units. A Supabase access token from a Google sign-in is
+/// longer than that (#257), so tokens are split across several entries. Tokens are ASCII
+/// (one UTF-16 unit per character), so 1000 characters stay under the limit.
 const CHUNK_CHARS: usize = 1000;
 
 /// Keychain account name of chunk `index` of `key`. Chunk 0 uses the plain key, so a
@@ -71,35 +76,60 @@ fn split_chunks(value: &str, max_chars: usize) -> Vec<String> {
 
 /// Store `value` under `key`, split into chunks, and delete chunks left over from a
 /// longer value stored before.
-fn store_chunked(key: &str, value: &str) -> Result<(), KeychainError> {
+///
+/// The write is not atomic: chunk 0 is replaced before the others. If any step fails,
+/// every chunk of `key` is deleted (best effort), so a failed store leaves no value
+/// rather than old and new chunks mixed into a corrupt token.
+fn store_chunked(service: &str, key: &str, value: &str) -> Result<(), KeychainError> {
     let chunks = split_chunks(value, CHUNK_CHARS);
-    for (index, chunk) in chunks.iter().enumerate() {
-        Entry::new(SERVICE_NAME, &chunk_key(key, index))?.set_password(chunk)?;
+    let result = chunks
+        .iter()
+        .enumerate()
+        .try_for_each(|(index, chunk)| {
+            Entry::new(service, &chunk_key(key, index))?
+                .set_password(chunk)
+                .map_err(|e| {
+                    error!("Failed to store chunk {} of {} ({} chunks): {}", index, key, chunks.len(), e);
+                    KeychainError::from(e)
+                })
+        })
+        .and_then(|()| delete_chunks_from(service, key, chunks.len()));
+    if result.is_err() {
+        if let Err(e) = delete_chunks_from(service, key, 0) {
+            error!("Failed to remove partly stored {}: {}", key, e);
+        }
     }
-    delete_chunks_from(key, chunks.len())
+    result
 }
 
 /// Read a value stored by `store_chunked`. Returns None when chunk 0 is missing.
-fn get_chunked(key: &str) -> Result<Option<String>, KeychainError> {
+/// Reading stops at the first missing chunk.
+fn get_chunked(service: &str, key: &str) -> Result<Option<String>, KeychainError> {
     let mut value = String::new();
     for index in 0.. {
-        match Entry::new(SERVICE_NAME, &chunk_key(key, index))?.get_password() {
+        match Entry::new(service, &chunk_key(key, index))?.get_password() {
             Ok(chunk) => value.push_str(&chunk),
             Err(keyring::Error::NoEntry) if index == 0 => return Ok(None),
             Err(keyring::Error::NoEntry) => break,
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                error!("Failed to read chunk {} of {}: {}", index, key, e);
+                return Err(e.into());
+            }
         }
     }
     Ok(Some(value))
 }
 
 /// Delete chunks of `key` from `first` up to the first missing one.
-fn delete_chunks_from(key: &str, first: usize) -> Result<(), KeychainError> {
+fn delete_chunks_from(service: &str, key: &str, first: usize) -> Result<(), KeychainError> {
     for index in first.. {
-        match Entry::new(SERVICE_NAME, &chunk_key(key, index))?.delete_credential() {
+        match Entry::new(service, &chunk_key(key, index))?.delete_credential() {
             Ok(()) => {}
             Err(keyring::Error::NoEntry) => break,
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                error!("Failed to delete chunk {} of {}: {}", index, key, e);
+                return Err(e.into());
+            }
         }
     }
     Ok(())
@@ -113,8 +143,8 @@ pub fn store_auth_tokens(
 ) -> Result<(), KeychainError> {
     debug!("Storing auth tokens in keychain");
 
-    store_chunked(ACCESS_TOKEN_KEY, access_token)?;
-    store_chunked(REFRESH_TOKEN_KEY, refresh_token)?;
+    store_chunked(SERVICE_NAME, ACCESS_TOKEN_KEY, access_token)?;
+    store_chunked(SERVICE_NAME, REFRESH_TOKEN_KEY, refresh_token)?;
 
     let expires_entry = Entry::new(SERVICE_NAME, EXPIRES_AT_KEY)?;
     expires_entry.set_password(&expires_at.to_string())?;
@@ -128,12 +158,12 @@ pub fn store_auth_tokens(
 pub fn get_auth_tokens() -> Result<Option<AuthTokens>, KeychainError> {
     debug!("Retrieving auth tokens from keychain");
 
-    let Some(access_token) = get_chunked(ACCESS_TOKEN_KEY)? else {
+    let Some(access_token) = get_chunked(SERVICE_NAME, ACCESS_TOKEN_KEY)? else {
         debug!("No access token found in keychain");
         return Ok(None);
     };
 
-    let Some(refresh_token) = get_chunked(REFRESH_TOKEN_KEY)? else {
+    let Some(refresh_token) = get_chunked(SERVICE_NAME, REFRESH_TOKEN_KEY)? else {
         debug!("No refresh token found in keychain");
         return Ok(None);
     };
@@ -163,11 +193,11 @@ pub fn clear_auth_tokens() -> Result<(), KeychainError> {
     debug!("Clearing auth tokens from keychain");
 
     // Try to delete each entry, but don't fail if it doesn't exist
-    if let Err(e) = delete_chunks_from(ACCESS_TOKEN_KEY, 0) {
+    if let Err(e) = delete_chunks_from(SERVICE_NAME, ACCESS_TOKEN_KEY, 0) {
         error!("Failed to delete access token: {}", e);
     }
 
-    if let Err(e) = delete_chunks_from(REFRESH_TOKEN_KEY, 0) {
+    if let Err(e) = delete_chunks_from(SERVICE_NAME, REFRESH_TOKEN_KEY, 0) {
         error!("Failed to delete refresh token: {}", e);
     }
 
@@ -222,6 +252,50 @@ mod tests {
     #[test]
     fn split_chunks_respects_multibyte_characters() {
         assert_eq!(split_chunks("żółw", 3), vec!["żół", "w"]);
+    }
+
+    // Real-keychain tests for the chunked storage. They use their own service name, so
+    // they never touch the app's stored session. Run with `cargo test -- --ignored`.
+    const TEST_SERVICE: &str = "app.homekaraoke.test";
+    // Each test uses its own key, because tests run in parallel.
+    const TEST_KEY: &str = "chunk_test";
+    const LEGACY_TEST_KEY: &str = "chunk_test_legacy";
+
+    fn chunk_exists(index: usize) -> bool {
+        Entry::new(TEST_SERVICE, &chunk_key(TEST_KEY, index))
+            .unwrap()
+            .get_password()
+            .is_ok()
+    }
+
+    #[test]
+    #[ignore]
+    fn chunked_store_round_trips_shrinks_and_clears() {
+        let long: String = ('a'..='z').cycle().take(2500).collect();
+        store_chunked(TEST_SERVICE, TEST_KEY, &long).unwrap();
+        assert!(chunk_exists(2));
+        assert_eq!(get_chunked(TEST_SERVICE, TEST_KEY).unwrap().as_deref(), Some(long.as_str()));
+
+        // A shorter value deletes the leftover chunks.
+        store_chunked(TEST_SERVICE, TEST_KEY, "short").unwrap();
+        assert!(!chunk_exists(1) && !chunk_exists(2));
+        assert_eq!(get_chunked(TEST_SERVICE, TEST_KEY).unwrap().as_deref(), Some("short"));
+
+        // Clearing deletes every chunk.
+        store_chunked(TEST_SERVICE, TEST_KEY, &long).unwrap();
+        delete_chunks_from(TEST_SERVICE, TEST_KEY, 0).unwrap();
+        assert!((0..3).all(|i| !chunk_exists(i)));
+        assert_eq!(get_chunked(TEST_SERVICE, TEST_KEY).unwrap(), None);
+    }
+
+    #[test]
+    #[ignore]
+    fn chunked_read_accepts_a_token_stored_before_chunking() {
+        // Earlier versions stored the whole token in one entry, which macOS allows.
+        let legacy: String = "x".repeat(1448);
+        Entry::new(TEST_SERVICE, LEGACY_TEST_KEY).unwrap().set_password(&legacy).unwrap();
+        assert_eq!(get_chunked(TEST_SERVICE, LEGACY_TEST_KEY).unwrap().as_deref(), Some(legacy.as_str()));
+        delete_chunks_from(TEST_SERVICE, LEGACY_TEST_KEY, 0).unwrap();
     }
 
     // Note: These tests require access to the OS keychain and may prompt for permissions

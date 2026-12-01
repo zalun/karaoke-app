@@ -230,9 +230,18 @@ pub fn run() {
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             info!("Second instance started; focusing the main window");
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+            let Some(window) = app.get_webview_window("main") else {
+                warn!("Main window not found; cannot focus it");
+                return;
+            };
+            for (step, result) in [
+                ("show", window.show()),
+                ("unminimize", window.unminimize()),
+                ("focus", window.set_focus()),
+            ] {
+                if let Err(e) = result {
+                    warn!("Failed to {} the main window: {}", step, e);
+                }
             }
         }));
     }
