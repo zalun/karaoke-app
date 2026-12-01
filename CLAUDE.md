@@ -75,7 +75,7 @@ See [`tests/e2e/GUIDE.md`](./tests/e2e/GUIDE.md) for full patterns. Key rules:
 
 ## Releases
 
-See [`plan/deployment.md`](./plan/deployment.md) for the full guide (signing, notarization, troubleshooting). Quick:
+See [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) for the full guide (signing, notarization, troubleshooting). Quick:
 1. `just bump X.Y.Z` (updates `package.json`, `Cargo.toml`, `tauri.conf.json`)
 2. Update `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/) + [SemVer](https://semver.org/))
 3. Commit, push, tag: `git tag vX.Y.Z && git push origin vX.Y.Z`
@@ -90,5 +90,3 @@ _Patterns discovered through development — update via PRs._
 - **State sync timing**: DetachedPlayer uses refs for time/play state to avoid closure issues.
 - **Test mocks**: include all required fields (`online_id`, `session_guest_id`).
 - **Window manager**: cross-window state sync uses Tauri events; song info includes singer data.
-
-See [`plan/`](./plan/) for the implementation roadmap and future feature plans.

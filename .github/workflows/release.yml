@@ -118,7 +118,7 @@ jobs:
           # Installed apps only accept updates signed with this key, so a
           # release without the signed archive would strand them silently.
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
-            echo "::error::TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD repo secrets must be set. See plan/deployment.md."
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD repo secrets must be set. See docs/DEPLOYMENT.md."
             exit 1
           fi
 
