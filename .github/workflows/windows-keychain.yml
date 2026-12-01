@@ -2,7 +2,8 @@ name: Windows Keychain Tests
 
 # Runs the real-keychain chunk tests against Windows Credential Manager, whose
 # per-credential size limit is the reason tokens are stored in chunks (#257).
-# Also compiles the Windows-only code paths, which no other PR job builds.
+# Also compiles and links the Windows-only code paths and the app manifest that
+# build.rs embeds, which no other PR job builds.
 
 on:
   pull_request:
@@ -33,6 +34,11 @@ jobs:
       - name: Create placeholder frontend
         shell: bash
         run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
+
+      # Links the app binary and DLL with the manifest flags from build.rs.
+      - name: Build
+        working-directory: src-tauri
+        run: cargo build
 
       - name: Unit tests
         working-directory: src-tauri
