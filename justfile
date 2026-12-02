@@ -11,19 +11,19 @@ default:
 
 # Start full development environment (Tauri + Vite)
 dev:
-    pnpm tauri dev
+    npm run tauri dev
 
 # Start frontend only (Vite dev server, no Tauri window)
 dev-web:
-    pnpm dev
+    npm run dev
 
 # Start with verbose Rust logging
 dev-verbose:
-    RUST_LOG=debug pnpm tauri dev
+    RUST_LOG=debug npm run tauri dev
 
 # Start with specific log level (trace, debug, info, warn, error)
 dev-log level="debug":
-    RUST_LOG={{level}} pnpm tauri dev
+    RUST_LOG={{level}} npm run tauri dev
 
 # ══════════════════════════════════════════════════════════════════════════════
 # BUILD
@@ -31,27 +31,27 @@ dev-log level="debug":
 
 # Build production release (creates .app and .dmg)
 build:
-    pnpm tauri build
+    npm run tauri build
 
 # Build frontend only (TypeScript + Vite)
 build-web:
-    pnpm build
+    npm run build
 
 # Build in debug mode (faster, no optimization)
 build-debug:
-    pnpm tauri build --debug
+    npm run tauri build -- --debug
 
 # Build for specific target (aarch64-apple-darwin or x86_64-apple-darwin)
 build-target target:
-    pnpm tauri build --target {{target}}
+    npm run tauri build -- --target {{target}}
 
 # Build Apple Silicon release
 build-arm:
-    pnpm tauri build --target aarch64-apple-darwin
+    npm run tauri build -- --target aarch64-apple-darwin
 
 # Build Intel release
 build-intel:
-    pnpm tauri build --target x86_64-apple-darwin
+    npm run tauri build -- --target x86_64-apple-darwin
 
 # Run local app
 run:
@@ -63,23 +63,23 @@ run:
 
 # Run unit tests once
 test:
-    pnpm test:run
+    npm run test:run
 
 # Run unit tests in watch mode
 test-watch:
-    pnpm test
+    npm run test
 
 # Run unit tests with coverage report
 test-coverage:
-    pnpm test:coverage
+    npm run test:coverage
 
 # Run specific test file
 test-file file:
-    pnpm exec vitest run {{file}}
+    npx vitest run {{file}}
 
 # Run tests matching pattern
 test-grep pattern:
-    pnpm exec vitest run -t "{{pattern}}"
+    npx vitest run -t "{{pattern}}"
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TESTING - E2E TESTS
@@ -87,39 +87,39 @@ test-grep pattern:
 
 # Run all E2E tests
 e2e:
-    pnpm test:e2e
+    npm run test:e2e
 
 # Run E2E tests with Playwright UI
 e2e-ui:
-    pnpm test:e2e:ui
+    npm run test:e2e:ui
 
 # Run E2E tests in debug mode (step through)
 e2e-debug:
-    pnpm test:e2e:debug
+    npm run test:e2e:debug
 
 # Run E2E tests in headed mode (visible browser)
 e2e-headed:
-    pnpm test:e2e:headed
+    npm run test:e2e:headed
 
 # Run E2E tests for specific spec file
 e2e-file file:
-    pnpm exec playwright test {{file}}
+    npx playwright test {{file}}
 
 # Run E2E tests matching pattern
 e2e-grep pattern:
-    pnpm exec playwright test --grep "{{pattern}}"
+    npx playwright test --grep "{{pattern}}"
 
 # Run E2E tests on specific browser (chromium, webkit)
 e2e-browser browser:
-    pnpm exec playwright test --project={{browser}}
+    npx playwright test --project={{browser}}
 
 # Show Playwright test report
 e2e-report:
-    pnpm exec playwright show-report
+    npx playwright show-report
 
 # Install/update Playwright browsers
 e2e-install:
-    pnpm exec playwright install --with-deps chromium webkit
+    npx playwright install --with-deps chromium webkit
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TESTING - ALL
@@ -137,15 +137,15 @@ test-all-coverage: test-coverage e2e
 
 # Run ESLint
 lint:
-    pnpm lint
+    npm run lint
 
 # Run ESLint and fix auto-fixable issues
 lint-fix:
-    pnpm exec eslint . --fix
+    npx eslint . --fix
 
 # TypeScript type check (no emit)
 typecheck:
-    pnpm exec tsc --noEmit
+    npx tsc --noEmit
 
 # Run Rust clippy (linter)
 clippy:
@@ -201,23 +201,23 @@ cargo-outdated:
 # DEPENDENCIES
 # ══════════════════════════════════════════════════════════════════════════════
 
-# Install all dependencies (frozen lockfile)
+# Install exact versions from package-lock.json
 install:
-    pnpm install --frozen-lockfile
+    npm ci
 
 # Install dependencies (allow updates)
 install-update:
-    pnpm install
+    npm install
 
-# Update pnpm dependencies
-pnpm-update:
-    pnpm update
+# Update npm dependencies
+npm-update:
+    npm update
 
-# Show outdated pnpm packages
-pnpm-outdated:
-    pnpm outdated
+# Show outdated npm packages
+npm-outdated:
+    npm outdated
 
-# Install all project dependencies (pnpm + Playwright + Rust)
+# Install all project dependencies (npm + Playwright + Rust)
 install-all: install e2e-install
     cd src-tauri && cargo fetch
 
@@ -388,7 +388,7 @@ info:
     @just version
     @echo ""
     @echo "Node: $(node --version)"
-    @echo "pnpm: $(pnpm --version)"
+    @echo "npm: $(npm --version)"
     @echo "Rust: $(rustc --version)"
     @echo "Cargo: $(cargo --version)"
 
@@ -410,7 +410,7 @@ issue-list:
 
 # Watch for file changes and run tests
 watch-test:
-    pnpm test
+    npm run test
 
 # Run a quick health check
 check: typecheck lint cargo-check
@@ -446,7 +446,7 @@ help-all:
     @echo "Linting:       lint, lint-fix, typecheck, clippy, lint-all"
     @echo "Formatting:    fmt, fmt-rust, fmt-rust-check"
     @echo "Cargo:         cargo-check, cargo-build, cargo-test, cargo-update"
-    @echo "Dependencies:  install, install-all, pnpm-update, pnpm-outdated"
+    @echo "Dependencies:  install, install-all, npm-update, npm-outdated"
     @echo "Git:           feature, fix, status, log, diff, sync"
     @echo "Release:       version, bump, tag"
     @echo "Notarization:  notarize, staple, validate, notarize-full"
