@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change fix-windows-login. Update Purpose after archive.
+Delivery of the OAuth sign-in callback to the running desktop app and persistence of the session tokens in the OS credential store, including Windows Credential Manager's per-credential size limit (#257).
 
 ## Requirements
 
