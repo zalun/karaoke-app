@@ -124,7 +124,6 @@ src-tauri/             # Rust backend
 └── tauri.conf.json   # Tauri configuration
 
 tests/e2e/            # Playwright E2E tests
-plan/                 # Development planning docs
 ```
 
 ## Current Development Status

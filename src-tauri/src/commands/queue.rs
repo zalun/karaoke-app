@@ -639,7 +639,7 @@ pub fn queue_fair_shuffle(state: State<'_, AppState>) -> Result<(), CommandError
 /// Takes the current queue items as (singer_id) and the new singer_id.
 /// Returns the position where the new song should be inserted.
 ///
-/// Algorithm (from plan/permanent-shuffle.md):
+/// Algorithm:
 /// 1. Count how many songs singer X already has in queue: N
 /// 2. Iterate through queue, tracking each singer's cumulative song count
 /// 3. Find the first position where ALL OTHER singers have sung at least N+1 times
@@ -1007,7 +1007,7 @@ mod tests {
     }
 
     // ============ Tests for compute_fair_position ============
-    // Based on algorithm from plan/permanent-shuffle.md:
+    // Algorithm:
     // Insert new song after all singers have sung at least N+1 times,
     // where N = singer's current song count.
 
