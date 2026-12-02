@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-02
+
+### Added
+- On macOS, updates install from inside the app (#252)
+  - The update notification and Settings → About offer **Install & restart**: the app downloads the signed update, installs it and restarts
+  - If the install fails, the app shows the cause and offers the download link instead
+  - Windows and Linux keep the Download link
+  - The app can update itself only from 0.10.0 on, so users on 0.9.1 or older install this release by hand
+
+### Fixed
+- Signing in on Windows works (#257)
+  - Windows opened the sign-in link in a second copy of the app, so the copy you had open stayed signed out. The open window now receives the sign-in and comes to the front
+  - The sign-in token from a Google account was too long for Windows Credential Manager, so the app could not save it. The app now splits tokens across several shorter entries and still loads sessions saved by earlier versions
+  - On Windows and Linux, starting the app while it runs brings the open window to the front instead of opening a second copy
+- The Download button in the "Update available" notification did nothing (#250)
+- The "YouTube Search Not Configured" screen explains both ways to enable search: a YouTube API key, or yt-dlp, with a link to the setup guide (#254)
+
 ## [0.9.1] - 2026-10-19
 
 ### Fixed
