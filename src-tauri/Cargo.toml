@@ -57,3 +57,9 @@ souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] 
 [target.'cfg(target_os = "windows")'.dependencies]
 souvlaki = "0.8"
 keyring = { version = "3", features = ["windows-native"] }
+
+# Windows and Linux deliver a deep link to a new process; this plugin forwards it to the
+# running instance (where the OAuth state lives) and fires its on_open_url handler (#257).
+# macOS delivers deep links to the running app itself, so it does not need the plugin.
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
