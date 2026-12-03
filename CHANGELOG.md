@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- "Guests must sign in" switch in the Session Hosted dialog (zalun/karaoke-website#62)
+  - With it on, guests need an account to join the hosted session; guests already in the session stay
+  - Needs the website update that adds the setting; until then the switch shows off, and turning it on shows "The website does not support this setting yet."
+
 ## [0.9.1] - 2026-10-19
 
 ### Fixed

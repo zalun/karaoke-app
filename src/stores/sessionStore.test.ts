@@ -45,6 +45,7 @@ vi.mock("../services", async (importOriginal) => {
       approveRequest: vi.fn(),
       rejectRequest: vi.fn(),
       approveAllRequests: vi.fn(),
+      setGuestsMustSignIn: vi.fn(),
     },
     getPersistedSessionId: vi.fn(),
     clearPersistedSessionId: vi.fn(),
@@ -239,6 +240,7 @@ function resetStoreState() {
     activeSingerId: null,
     queueSingerAssignments: new Map(),
     hostedSession: null,
+    isSavingGuestsMustSignIn: false,
     showHostModal: false,
     showHostedByOtherUserDialog: false,
     pendingRequests: [],
@@ -1133,6 +1135,7 @@ describe("sessionStore - Hosted Session Restoration", () => {
       qrCodeUrl: "https://example.com/qr",
       status: "active" as const,
       stats: { pendingRequests: 0, approvedRequests: 5, totalGuests: 3 },
+      guestsMustSignIn: false,
     };
 
     const mockTokens = {
@@ -1316,6 +1319,25 @@ describe("sessionStore - Hosted Session Restoration", () => {
       // Should verify with backend and restore
       expect(hostedSessionService.getSession).toHaveBeenCalledWith("valid-access-token", "session-123");
       expect(useSessionStore.getState().hostedSession).toEqual(mockHostedSession);
+    });
+
+    it("should restore the 'Guests must sign in' setting the website reports", async () => {
+      useSessionStore.setState({
+        session: {
+          ...mockSession,
+          hosted_session_id: "session-123",
+          hosted_by_user_id: "user-1",
+          hosted_session_status: "active",
+        },
+        hostedSession: null,
+      });
+      vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+      vi.mocked(getPersistedSessionId).mockResolvedValue("session-123");
+      vi.mocked(hostedSessionService.getSession).mockResolvedValue({ ...mockHostedSession, guestsMustSignIn: true });
+
+      await useSessionStore.getState().restoreHostedSession();
+
+      expect(useSessionStore.getState().hostedSession?.guestsMustSignIn).toBe(true);
     });
 
     it("should start polling when same user restores active session (RESTORE-004)", async () => {
@@ -2555,6 +2577,7 @@ describe("sessionStore - Host Session", () => {
       qrCodeUrl: "https://example.com/qr",
       status: "active" as const,
       stats: { pendingRequests: 0, approvedRequests: 0, totalGuests: 0 },
+      guestsMustSignIn: false,
     };
 
     it("should do nothing if no hosted session exists", async () => {
@@ -3642,6 +3665,7 @@ describe("sessionStore - Host Session", () => {
       qrCodeUrl: "https://api.homekaraoke.app/qr?url=https://app.homekaraoke.app/join/ABC123",
       status: "active" as const,
       stats: { pendingRequests: 0, approvedRequests: 0, totalGuests: 2 },
+      guestsMustSignIn: false,
     };
 
     const mockTokens = {
@@ -3995,6 +4019,7 @@ describe("sessionStore - Song Request Actions", () => {
     qrCodeUrl: "https://api.homekaraoke.app/qr?url=https://app.homekaraoke.app/join/ABC123",
     status: "active" as const,
     stats: { pendingRequests: 2, approvedRequests: 0, totalGuests: 1 },
+    guestsMustSignIn: false,
   };
 
   const mockPendingRequests = [
@@ -4792,6 +4817,144 @@ describe("sessionStore - Song Request Actions", () => {
       // Verify processingRequestIds is cleared
       const { processingRequestIds } = useSessionStore.getState();
       expect(processingRequestIds.size).toBe(0);
+    });
+  });
+});
+
+describe("sessionStore - Guests must sign in", () => {
+  const hosted = {
+    id: "hosted-1",
+    sessionCode: "HK-ABCD-EFGH",
+    joinUrl: "https://homekaraoke.app/join/HK-ABCD-EFGH",
+    qrCodeUrl: "https://example.com/qr",
+    status: "active" as const,
+    stats: { pendingRequests: 0, approvedRequests: 0, totalGuests: 0 },
+    guestsMustSignIn: false,
+  };
+  const validTokens = {
+    access_token: "valid-access-token",
+    refresh_token: "refresh-token",
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStoreState();
+    useSessionStore.setState({ hostedSession: { ...hosted } });
+    vi.mocked(authService.getTokens).mockResolvedValue(validTokens);
+  });
+
+  it("sends the setting and stores the value the server returned", async () => {
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockResolvedValue(true);
+
+    await useSessionStore.getState().setGuestsMustSignIn(true);
+
+    expect(hostedSessionService.setGuestsMustSignIn).toHaveBeenCalledWith("valid-access-token", "hosted-1", true);
+    expect(useSessionStore.getState().hostedSession?.guestsMustSignIn).toBe(true);
+  });
+
+  it("keeps the old value and rethrows when the server refuses", async () => {
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockRejectedValue(new Error("Failed (400)"));
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toThrow("Failed (400)");
+
+    expect(useSessionStore.getState().hostedSession?.guestsMustSignIn).toBe(false);
+  });
+
+  it("refreshes an expired token first", async () => {
+    vi.mocked(authService.getTokens).mockResolvedValue({ ...validTokens, expires_at: 1 });
+    vi.mocked(authService.refreshTokenIfNeeded).mockResolvedValue({ ...validTokens, access_token: "fresh-token" });
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockResolvedValue(true);
+
+    await useSessionStore.getState().setGuestsMustSignIn(true);
+
+    expect(hostedSessionService.setGuestsMustSignIn).toHaveBeenCalledWith("fresh-token", "hosted-1", true);
+  });
+
+  it("passes an ApiError through unchanged (the dialog reads its status)", async () => {
+    const refused = new ApiError(400, "No valid fields to update");
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockRejectedValue(refused);
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toBe(refused);
+  });
+
+  it("throws ApiError 401 without calling the server when not signed in", async () => {
+    vi.mocked(authService.getTokens).mockResolvedValue(null);
+
+    const promise = useSessionStore.getState().setGuestsMustSignIn(true);
+
+    await expect(promise).rejects.toThrow("Session expired. Please sign in again.");
+    await expect(promise).rejects.toMatchObject({ statusCode: 401 });
+    expect(hostedSessionService.setGuestsMustSignIn).not.toHaveBeenCalled();
+  });
+
+  it("throws ApiError 401 when an expired token cannot be refreshed", async () => {
+    vi.mocked(authService.getTokens).mockResolvedValue({ ...validTokens, expires_at: 1 });
+    vi.mocked(authService.refreshTokenIfNeeded).mockResolvedValue(null);
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toMatchObject({
+      statusCode: 401,
+      message: "Session expired. Please sign in again.",
+    });
+    expect(hostedSessionService.setGuestsMustSignIn).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(false);
+  });
+
+  it("throws when nothing is hosted", async () => {
+    useSessionStore.setState({ hostedSession: null });
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toThrow("No hosted session");
+    expect(hostedSessionService.setGuestsMustSignIn).not.toHaveBeenCalled();
+  });
+
+  it("marks the change as in flight and ignores a second one meanwhile", async () => {
+    let finish: (value: boolean) => void = () => {};
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockReturnValue(
+      new Promise<boolean>((resolve) => (finish = resolve))
+    );
+
+    const first = useSessionStore.getState().setGuestsMustSignIn(true);
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(true);
+    await useSessionStore.getState().setGuestsMustSignIn(false);
+    finish(true);
+    await first;
+
+    expect(hostedSessionService.setGuestsMustSignIn).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(false);
+    expect(useSessionStore.getState().hostedSession?.guestsMustSignIn).toBe(true);
+  });
+
+  it("clears the in-flight mark after a failure", async () => {
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockRejectedValue(new Error("offline"));
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toThrow("offline");
+
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(false);
+  });
+
+  it("does not touch a different hosted session that started meanwhile", async () => {
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockImplementation(async () => {
+      useSessionStore.setState({ hostedSession: { ...hosted, id: "hosted-2" } });
+      return true;
+    });
+
+    await useSessionStore.getState().setGuestsMustSignIn(true);
+
+    expect(useSessionStore.getState().hostedSession).toMatchObject({ id: "hosted-2", guestsMustSignIn: false });
+  });
+
+  it("keeps the setting when the poll refreshes the stats", async () => {
+    useSessionStore.setState({ hostedSession: { ...hosted, guestsMustSignIn: true } });
+    vi.mocked(hostedSessionService.getSession).mockResolvedValue({
+      ...hosted,
+      stats: { pendingRequests: 0, approvedRequests: 0, totalGuests: 4 },
+    });
+
+    await useSessionStore.getState().refreshHostedSession();
+
+    expect(useSessionStore.getState().hostedSession).toMatchObject({
+      guestsMustSignIn: true,
+      stats: { totalGuests: 4 },
     });
   });
 });
