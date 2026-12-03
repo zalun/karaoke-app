@@ -781,6 +781,29 @@ describe("hostedSessionService guests must sign in", () => {
       mockFetch.mockResolvedValueOnce(jsonResponse(CREATED));
       expect((await hostedSessionService.createHostedSession("token-123")).guestsMustSignIn).toBe(false);
     });
+
+    it("sends the session name as session_name", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(CREATED));
+      await hostedSessionService.createHostedSession("token-123", "  Friday party  ");
+
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(body).toEqual({ session_name: "Friday party" });
+    });
+
+    it("cuts a session name to the 100 characters the website accepts", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(CREATED));
+      await hostedSessionService.createHostedSession("token-123", "x".repeat(150));
+
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(body.session_name).toHaveLength(100);
+    });
+
+    it("leaves the name out when the session has none", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(CREATED));
+      await hostedSessionService.createHostedSession("token-123", "   ");
+
+      expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({});
+    });
   });
 
   describe("setGuestsMustSignIn", () => {
