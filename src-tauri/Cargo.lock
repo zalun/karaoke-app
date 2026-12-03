@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "homekaraoke"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "chrono",
  "core-graphics 0.24.0",

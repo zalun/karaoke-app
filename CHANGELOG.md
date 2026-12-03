@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-03
+
+### Fixed
+- Hosting a session online works again. In 0.10.0 it always failed with "Failed to host session. Please try again." (#269)
+  - The JavaScript and Rust parts of the app's HTTP plugin were different versions. The release now builds with the exact versions it was tested with
+
 ## [0.10.0] - 2026-12-03
 
 ### Added
