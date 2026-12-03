@@ -6,7 +6,7 @@ import { notify } from "../../stores/notificationStore";
 import { JoinCodeQR } from "./JoinCodeQR";
 
 export function HostSessionModal() {
-  const { hostedSession, showHostModal, closeHostModal, stopHosting } = useSessionStore();
+  const { hostedSession, showHostModal, closeHostModal, stopHosting, setGuestsMustSignIn } = useSessionStore();
   // Auto-accept is on by default; only badge when the host has opted into manual approval.
   const manualApproval = useSettingsStore(
     (state) => state.settings[SETTINGS_KEYS.AUTO_ACCEPT_GUEST_REQUESTS] === "false",
@@ -14,6 +14,7 @@ export function HostSessionModal() {
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [isStoppingHost, setIsStoppingHost] = useState(false);
+  const [isSavingSignIn, setIsSavingSignIn] = useState(false);
 
   if (!showHostModal || !hostedSession) {
     return null;
@@ -36,6 +37,18 @@ export function HostSessionModal() {
       setTimeout(() => setCopiedLink(false), 2000);
     } catch {
       notify("error", "Failed to copy link to clipboard");
+    }
+  };
+
+  const handleToggleGuestsMustSignIn = async () => {
+    setIsSavingSignIn(true);
+    try {
+      await setGuestsMustSignIn(!hostedSession.guestsMustSignIn);
+    } catch {
+      // Logged in the store; the switch keeps the value the server has
+      notify("error", "Could not change the sign-in setting. Try again.");
+    } finally {
+      setIsSavingSignIn(false);
     }
   };
 
@@ -129,6 +142,37 @@ export function HostSessionModal() {
               {hostedSession.stats.pendingRequests} pending
             </span>
           </div>
+        </div>
+
+        {/* Guests must sign in */}
+        <div className="flex items-center justify-between gap-4 mb-6">
+          <div>
+            <p id="guests-must-sign-in-label" className="text-sm text-white">
+              Guests must sign in
+            </p>
+            <p id="guests-must-sign-in-description" className="text-xs text-gray-400">
+              Only guests with an account can join. Guests already in the session stay.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={hostedSession.guestsMustSignIn}
+            aria-labelledby="guests-must-sign-in-label"
+            aria-describedby="guests-must-sign-in-description"
+            onClick={handleToggleGuestsMustSignIn}
+            disabled={isSavingSignIn}
+            data-testid="guests-must-sign-in-switch"
+            className={`relative shrink-0 w-11 h-6 rounded-full transition-colors disabled:opacity-50 ${
+              hostedSession.guestsMustSignIn ? "bg-blue-600" : "bg-gray-600"
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${
+                hostedSession.guestsMustSignIn ? "translate-x-5" : "translate-x-0"
+              }`}
+            />
+          </button>
         </div>
 
         {/* Stop Hosting Button */}

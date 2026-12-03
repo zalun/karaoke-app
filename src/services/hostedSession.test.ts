@@ -725,3 +725,109 @@ describe("hostedSessionService.approveAllRequests", () => {
     ).rejects.toThrow("Network error: Connection refused");
   });
 });
+
+describe("hostedSessionService guests must sign in", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function jsonResponse(body: unknown, status = 200) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: () => Promise.resolve(body),
+      text: () => Promise.resolve(JSON.stringify(body)),
+    };
+  }
+
+  const SESSION_BODY = {
+    id: "session-123",
+    session_code: "HK-ABCD-EFGH",
+    status: "active",
+    stats: { pending_requests: 0, approved_requests: 0, total_guests: 2 },
+  };
+
+  describe("getSession", () => {
+    it("reads guests_must_sign_in from the session", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ ...SESSION_BODY, guests_must_sign_in: true }));
+
+      const session = await hostedSessionService.getSession("token-123", "session-123");
+
+      expect(session.guestsMustSignIn).toBe(true);
+    });
+
+    it("reads a missing field as off (website without the setting)", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(SESSION_BODY));
+
+      const session = await hostedSessionService.getSession("token-123", "session-123");
+
+      expect(session.guestsMustSignIn).toBe(false);
+    });
+  });
+
+  describe("createHostedSession", () => {
+    const CREATED = {
+      session_id: "session-123",
+      session_code: "HK-ABCD-EFGH",
+      qr_code_url: "https://qr",
+      join_url: "https://homekaraoke.app/join/HK-ABCD-EFGH",
+      expires_at: "2026-12-03T23:00:00Z",
+    };
+
+    it("starts with the setting as the server reports it", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ ...CREATED, guests_must_sign_in: true }));
+      expect((await hostedSessionService.createHostedSession("token-123")).guestsMustSignIn).toBe(true);
+
+      mockFetch.mockResolvedValueOnce(jsonResponse(CREATED));
+      expect((await hostedSessionService.createHostedSession("token-123")).guestsMustSignIn).toBe(false);
+    });
+  });
+
+  describe("setGuestsMustSignIn", () => {
+    it("validates its arguments", async () => {
+      await expect(hostedSessionService.setGuestsMustSignIn("", "session-123", true)).rejects.toThrow(
+        "Access token is required"
+      );
+      await expect(hostedSessionService.setGuestsMustSignIn("token-123", " ", true)).rejects.toThrow(
+        "Session ID is required"
+      );
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])("sends PATCH with guests_must_sign_in=%s and returns the stored value", async (value) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ ...SESSION_BODY, guests_must_sign_in: value }));
+
+      const stored = await hostedSessionService.setGuestsMustSignIn("token-123", "session-123", value);
+
+      expect(stored).toBe(value);
+      expect(mockFetch).toHaveBeenCalledWith("https://homekaraoke.app/api/session/session-123", {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-123",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ guests_must_sign_in: value }),
+      });
+    });
+
+    it("throws ApiError with the status when the server refuses", async () => {
+      // A website that predates the setting: no valid fields to update
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({ error: "No valid fields to update", code: "INVALID_INPUT" }, 400)
+      );
+
+      const promise = hostedSessionService.setGuestsMustSignIn("token-123", "session-123", true);
+
+      await expect(promise).rejects.toBeInstanceOf(ApiError);
+      await expect(promise).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it("wraps a network failure", async () => {
+      mockFetch.mockRejectedValueOnce(new Error("offline"));
+
+      await expect(hostedSessionService.setGuestsMustSignIn("token-123", "session-123", true)).rejects.toThrow(
+        "Network error: offline"
+      );
+    });
+  });
+});

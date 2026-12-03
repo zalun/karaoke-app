@@ -175,6 +175,8 @@ interface SessionState {
   stopHosting: () => Promise<void>;
   refreshHostedSession: () => Promise<void>;
   restoreHostedSession: () => Promise<void>;
+  /** Turn "Guests must sign in" on or off for the hosted session. Throws when the server refuses. */
+  setGuestsMustSignIn: (guestsMustSignIn: boolean) => Promise<void>;
   openHostModal: () => void;
   closeHostModal: () => void;
   closeHostedByOtherUserDialog: () => void;
@@ -1191,6 +1193,42 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         }
       }
       // Don't show error to user - silent cleanup for expected scenarios
+    }
+  },
+
+  setGuestsMustSignIn: async (guestsMustSignIn: boolean) => {
+    const { hostedSession } = get();
+    if (!hostedSession) {
+      throw new Error("No hosted session");
+    }
+
+    let tokens = await authService.getTokens();
+    if (tokens && !isTokenValid(tokens.expires_at)) {
+      tokens = await authService.refreshTokenIfNeeded();
+    }
+    if (!tokens || !isTokenValid(tokens.expires_at)) {
+      log.error("Cannot change guest sign-in setting: not authenticated");
+      throw new Error("Session expired. Please sign in again.");
+    }
+
+    try {
+      const stored = await hostedSessionService.setGuestsMustSignIn(
+        tokens.access_token,
+        hostedSession.id,
+        guestsMustSignIn
+      );
+      // Only the session it was sent for: hosting may have stopped or restarted meanwhile
+      set((state) => ({
+        hostedSession:
+          state.hostedSession?.id === hostedSession.id
+            ? { ...state.hostedSession, guestsMustSignIn: stored }
+            : state.hostedSession,
+      }));
+      log.info(`Guests must sign in: ${stored ? "on" : "off"}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log.error(`Failed to change guest sign-in setting: ${message}`);
+      throw error;
     }
   },
 

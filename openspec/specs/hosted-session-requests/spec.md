@@ -4,6 +4,7 @@
 Defines how guest song requests received via the hosted-session API are routed to the local queue — covering the default auto-accept flow, the opt-out manual-approval flow (preserving the approval modal from #211), and the host-visible reminder UI shown only when the host has opted out of the default.
 
 ## Requirements
+
 ### Requirement: Auto-accept is the default for incoming guest song requests
 
 The system SHALL expose an app-wide boolean setting `auto_accept_guest_requests`, **default `true`**, configurable from the **Queue** tab of `SettingsDialog`. When `true` (default), incoming pending guest song requests SHALL be added to the queue automatically without host approval.
@@ -48,3 +49,22 @@ When the host toggles `auto_accept_guest_requests` to `false`, incoming guest so
 - **THEN** subsequent pending requests SHALL be auto-routed to the queue per the default behaviour
 - **AND** any pending requests still in the approval modal at toggle time SHALL remain pending until the next poll picks them up
 
+### Requirement: Host can require guests to sign in
+
+The "Session Hosted" dialog SHALL show a "Guests must sign in" switch for the hosted session. It SHALL show the value the website has for the session (`guests_must_sign_in`; a missing value is off). Changing it SHALL send `PATCH /api/session/{id}` with `guests_must_sign_in` and SHALL show the value the website returned.
+
+#### Scenario: New session
+- **WHEN** the host starts hosting
+- **THEN** the switch is off
+
+#### Scenario: Host turns it on
+- **WHEN** the host turns the switch on
+- **THEN** the app sends `{ "guests_must_sign_in": true }` to `PATCH /api/session/{id}`, the switch is disabled until the answer arrives, and then shows on
+
+#### Scenario: The website refuses
+- **WHEN** the request fails (network error, or a website without the setting answers 400)
+- **THEN** the switch keeps its previous value and the host sees "Could not change the sign-in setting. Try again."
+
+#### Scenario: Restored session
+- **WHEN** the app restarts and restores a hosted session that requires sign-in
+- **THEN** the switch shows on
