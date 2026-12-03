@@ -79,7 +79,7 @@ export function HostSessionModal() {
       className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
       data-tauri-drag-region
     >
-      <div className="bg-gray-800 rounded-lg p-6 w-[400px] shadow-xl">
+      <div className="bg-gray-800 rounded-lg p-6 w-[400px] max-h-[calc(100vh-2rem)] overflow-y-auto shadow-xl">
         {/* Header */}
         <div className="flex items-center justify-between mb-6">
           <h3 className="text-lg font-medium text-white">Session Hosted</h3>
