@@ -7,6 +7,9 @@ import { SongRequest, SongRequestStatus } from "../types/songRequest";
 
 const log = createLogger("HostedSessionService");
 
+/** Longest session name the website accepts */
+const MAX_SESSION_NAME_LENGTH = 100;
+
 /**
  * Custom error class for API errors with HTTP status codes.
  * Allows callers to distinguish between different error types (401, 403, 404, etc.)
@@ -190,7 +193,8 @@ export const hostedSessionService = {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ name: sessionName }),
+        // The website reads `session_name` and rejects names over 100 characters
+        body: JSON.stringify({ session_name: sessionName?.trim().slice(0, MAX_SESSION_NAME_LENGTH) || undefined }),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

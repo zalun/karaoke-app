@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-02
+## [0.10.0] - 2026-12-03
 
 ### Added
 - "Guests must sign in" switch in the Session Hosted dialog (zalun/karaoke-website#62)
@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The sign-in token from a Google account was too long for Windows Credential Manager, so the app could not save it. The app now splits tokens across several shorter entries and still loads sessions saved by earlier versions
   - On Windows and Linux, starting the app while it runs brings the open window to the front instead of opening a second copy
 - The Download button in the "Update available" notification did nothing (#250)
+- A hosted session now shows its name on the website. The app sent the name in a field the website does not read
 - The "YouTube Search Not Configured" screen explains both ways to enable search: a YouTube API key, or yt-dlp, with a link to the setup guide (#254)
 
 ## [0.9.1] - 2026-10-19
