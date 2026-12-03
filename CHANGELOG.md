@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.10.0] - 2026-12-02
 
 ### Added
+- "Guests must sign in" switch in the Session Hosted dialog (zalun/karaoke-website#62)
+  - With it on, guests need an account to join the hosted session; guests already in the session stay
 - On macOS, updates install from inside the app (#252)
   - The update notification and Settings → About offer **Install & restart**: the app downloads the signed update, installs it and restarts
   - If the install fails, the app shows the cause and offers the download link instead

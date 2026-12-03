@@ -4,9 +4,17 @@ import { useSessionStore } from "../../stores";
 import { useSettingsStore, SETTINGS_KEYS } from "../../stores/settingsStore";
 import { notify } from "../../stores/notificationStore";
 import { JoinCodeQR } from "./JoinCodeQR";
+import { ApiError } from "../../services/hostedSession";
 
 export function HostSessionModal() {
-  const { hostedSession, showHostModal, closeHostModal, stopHosting } = useSessionStore();
+  const {
+    hostedSession,
+    showHostModal,
+    closeHostModal,
+    stopHosting,
+    setGuestsMustSignIn,
+    isSavingGuestsMustSignIn,
+  } = useSessionStore();
   // Auto-accept is on by default; only badge when the host has opted into manual approval.
   const manualApproval = useSettingsStore(
     (state) => state.settings[SETTINGS_KEYS.AUTO_ACCEPT_GUEST_REQUESTS] === "false",
@@ -39,6 +47,26 @@ export function HostSessionModal() {
     }
   };
 
+  const handleToggleGuestsMustSignIn = async () => {
+    try {
+      await setGuestsMustSignIn(!hostedSession.guestsMustSignIn);
+    } catch (error) {
+      // Logged in the store; the switch keeps the value it had.
+      // The app sends only this one boolean field, so a 400 means the website predates the
+      // setting ("No valid fields to update"): trying again will not help. A 401 means the
+      // host's sign-in expired (the store reports that as 401 too).
+      const status = error instanceof ApiError ? error.statusCode : undefined;
+      notify(
+        "error",
+        status === 400
+          ? "The website does not support this setting yet."
+          : status === 401
+            ? "Your sign-in has expired. Sign in again to change this setting."
+            : "Could not change the sign-in setting. Try again."
+      );
+    }
+  };
+
   const handleStopHosting = async () => {
     setIsStoppingHost(true);
     try {
@@ -56,7 +84,7 @@ export function HostSessionModal() {
       className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
       data-tauri-drag-region
     >
-      <div className="bg-gray-800 rounded-lg p-6 w-[400px] shadow-xl">
+      <div className="bg-gray-800 rounded-lg p-6 w-[400px] max-h-[calc(100vh-2rem)] overflow-y-auto shadow-xl">
         {/* Header */}
         <div className="flex items-center justify-between mb-6">
           <h3 className="text-lg font-medium text-white">Session Hosted</h3>
@@ -129,6 +157,37 @@ export function HostSessionModal() {
               {hostedSession.stats.pendingRequests} pending
             </span>
           </div>
+        </div>
+
+        {/* Guests must sign in */}
+        <div className="flex items-center justify-between gap-4 mb-6">
+          <div>
+            <p id="guests-must-sign-in-label" className="text-sm text-white">
+              Guests must sign in
+            </p>
+            <p id="guests-must-sign-in-description" className="text-xs text-gray-400">
+              Only guests with an account can join. Guests already in the session stay.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={hostedSession.guestsMustSignIn}
+            aria-labelledby="guests-must-sign-in-label"
+            aria-describedby="guests-must-sign-in-description"
+            onClick={handleToggleGuestsMustSignIn}
+            disabled={isSavingGuestsMustSignIn}
+            data-testid="guests-must-sign-in-switch"
+            className={`relative shrink-0 w-11 h-6 rounded-full transition-colors disabled:opacity-50 ${
+              hostedSession.guestsMustSignIn ? "bg-blue-600" : "bg-gray-600"
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${
+                hostedSession.guestsMustSignIn ? "translate-x-5" : "translate-x-0"
+              }`}
+            />
+          </button>
         </div>
 
         {/* Stop Hosting Button */}
