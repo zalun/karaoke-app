@@ -796,6 +796,21 @@ pub fn run() {
         .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| {
+            // `app.restart()` after an update starts the new binary directly, not through
+            // LaunchServices, so macOS does not make it the active app and its window opens
+            // behind other windows (#272). Focusing the main window activates the app.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Ready = event {
+                match app_handle.get_webview_window("main") {
+                    Some(window) => {
+                        if let Err(e) = window.set_focus() {
+                            warn!("Failed to focus the main window at startup: {}", e);
+                        }
+                    }
+                    None => warn!("Main window not found; cannot focus it at startup"),
+                }
+            }
+
             if let tauri::RunEvent::Exit = event {
                 info!("Application exiting, initiating graceful shutdown");
 
