@@ -11,7 +11,6 @@ src-tauri/WixTools/
 
 # Rust
 *.rs.bk
-Cargo.lock
 
 # IDE
 .idea/
