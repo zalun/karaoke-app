@@ -810,6 +810,14 @@ describe("hostedSessionService guests must sign in", () => {
       });
     });
 
+    it("throws when the answer does not include the stored value", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(SESSION_BODY));
+
+      await expect(hostedSessionService.setGuestsMustSignIn("token-123", "session-123", true)).rejects.toThrow(
+        "The website did not confirm the sign-in setting"
+      );
+    });
+
     it("throws ApiError with the status when the server refuses", async () => {
       // A website that predates the setting: no valid fields to update
       mockFetch.mockResolvedValueOnce(

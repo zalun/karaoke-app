@@ -127,11 +127,12 @@ export interface HostedSession {
   expiresAt?: string;
   status: HostedSessionStatus;
   stats: SessionStats;
-  /** "Guests must sign in": guests without an account cannot join (website #62) */
+  /** "Guests must sign in": guests without an account cannot join (karaoke-website#62) */
   guestsMustSignIn: boolean;
 }
 
-// guests_must_sign_in is missing in answers from a website that predates the setting: read it as off
+// guests_must_sign_in is optional in session answers: a website that predates the setting
+// omits it, which is read as off
 interface CreateSessionResponse {
   session_id: string;
   session_code: string;
@@ -279,7 +280,7 @@ export const hostedSessionService = {
 
   /**
    * Turn "Guests must sign in" on or off for a hosted session (host only).
-   * Returns the value the server stored.
+   * Returns the value the server stored; throws if the answer does not include it.
    */
   async setGuestsMustSignIn(
     accessToken: string,
@@ -318,8 +319,13 @@ export const hostedSessionService = {
       throw new ApiError(response.status, `Failed to update session settings: ${error}`);
     }
 
-    const data: { guests_must_sign_in?: boolean } = await response.json();
-    return data.guests_must_sign_in === true;
+    // Unlike reading a session, a missing value here is not "off": the change was not confirmed
+    const data: { guests_must_sign_in?: unknown } = await response.json();
+    if (typeof data.guests_must_sign_in !== "boolean") {
+      log.error("Session settings answer has no guests_must_sign_in value");
+      throw new Error("The website did not confirm the sign-in setting");
+    }
+    return data.guests_must_sign_in;
   },
 
   /**
