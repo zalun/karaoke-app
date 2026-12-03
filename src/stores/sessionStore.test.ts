@@ -1321,6 +1321,25 @@ describe("sessionStore - Hosted Session Restoration", () => {
       expect(useSessionStore.getState().hostedSession).toEqual(mockHostedSession);
     });
 
+    it("should restore the 'Guests must sign in' setting the website reports", async () => {
+      useSessionStore.setState({
+        session: {
+          ...mockSession,
+          hosted_session_id: "session-123",
+          hosted_by_user_id: "user-1",
+          hosted_session_status: "active",
+        },
+        hostedSession: null,
+      });
+      vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+      vi.mocked(getPersistedSessionId).mockResolvedValue("session-123");
+      vi.mocked(hostedSessionService.getSession).mockResolvedValue({ ...mockHostedSession, guestsMustSignIn: true });
+
+      await useSessionStore.getState().restoreHostedSession();
+
+      expect(useSessionStore.getState().hostedSession?.guestsMustSignIn).toBe(true);
+    });
+
     it("should start polling when same user restores active session (RESTORE-004)", async () => {
       // Session with hosted fields matching current user
       const sessionWithSameUser: Session = {
@@ -4852,13 +4871,33 @@ describe("sessionStore - Guests must sign in", () => {
     expect(hostedSessionService.setGuestsMustSignIn).toHaveBeenCalledWith("fresh-token", "hosted-1", true);
   });
 
-  it("throws without calling the server when not signed in", async () => {
+  it("passes an ApiError through unchanged (the dialog reads its status)", async () => {
+    const refused = new ApiError(400, "No valid fields to update");
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockRejectedValue(refused);
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toBe(refused);
+  });
+
+  it("throws ApiError 401 without calling the server when not signed in", async () => {
     vi.mocked(authService.getTokens).mockResolvedValue(null);
 
-    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toThrow(
-      "Session expired. Please sign in again."
-    );
+    const promise = useSessionStore.getState().setGuestsMustSignIn(true);
+
+    await expect(promise).rejects.toThrow("Session expired. Please sign in again.");
+    await expect(promise).rejects.toMatchObject({ statusCode: 401 });
     expect(hostedSessionService.setGuestsMustSignIn).not.toHaveBeenCalled();
+  });
+
+  it("throws ApiError 401 when an expired token cannot be refreshed", async () => {
+    vi.mocked(authService.getTokens).mockResolvedValue({ ...validTokens, expires_at: 1 });
+    vi.mocked(authService.refreshTokenIfNeeded).mockResolvedValue(null);
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toMatchObject({
+      statusCode: 401,
+      message: "Session expired. Please sign in again.",
+    });
+    expect(hostedSessionService.setGuestsMustSignIn).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(false);
   });
 
   it("throws when nothing is hosted", async () => {

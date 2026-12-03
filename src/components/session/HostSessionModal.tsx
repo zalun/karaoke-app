@@ -51,13 +51,18 @@ export function HostSessionModal() {
     try {
       await setGuestsMustSignIn(!hostedSession.guestsMustSignIn);
     } catch (error) {
-      // Logged in the store; the switch keeps the value the server has.
-      // A website without the setting answers 400: trying again will not help.
+      // Logged in the store; the switch keeps the value it had.
+      // The app sends only this one boolean field, so a 400 means the website predates the
+      // setting ("No valid fields to update"): trying again will not help. A 401 means the
+      // host's sign-in expired (the store reports that as 401 too).
+      const status = error instanceof ApiError ? error.statusCode : undefined;
       notify(
         "error",
-        error instanceof ApiError && error.statusCode === 400
+        status === 400
           ? "The website does not support this setting yet."
-          : "Could not change the sign-in setting. Try again."
+          : status === 401
+            ? "Your sign-in has expired. Sign in again to change this setting."
+            : "Could not change the sign-in setting. Try again."
       );
     }
   };

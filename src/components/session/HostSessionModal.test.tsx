@@ -157,18 +157,49 @@ describe("HostSessionModal — Guests must sign in", () => {
     );
   });
 
-  it("tells the host when the change failed", async () => {
+  it.each([
+    ["a network error", new Error("Network error: offline")],
+    ["a server error", new ApiError(500, "boom")],
+  ])("tells the host to try again after %s", async (_label, error) => {
     setup(true);
-    mockSessionStore.setGuestsMustSignIn.mockRejectedValue(new Error("Failed (400)"));
+    mockSessionStore.setGuestsMustSignIn.mockRejectedValue(error);
     render(<HostSessionModal />);
-    const toggle = screen.getByRole("switch", { name: "Guests must sign in" });
 
-    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("switch", { name: "Guests must sign in" }));
 
     await waitFor(() =>
       expect(mockNotify).toHaveBeenCalledWith("error", "Could not change the sign-in setting. Try again.")
     );
+    expect(mockNotify).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the host to sign in again when the sign-in expired", async () => {
+    setup(true);
+    mockSessionStore.setGuestsMustSignIn.mockRejectedValue(new ApiError(401, "Session expired. Please sign in again."));
+    render(<HostSessionModal />);
+
+    fireEvent.click(screen.getByRole("switch", { name: "Guests must sign in" }));
+
+    await waitFor(() =>
+      expect(mockNotify).toHaveBeenCalledWith(
+        "error",
+        "Your sign-in has expired. Sign in again to change this setting."
+      )
+    );
+  });
+
+  it("does not flip the switch before the store has the answer", async () => {
+    setup(true);
+    let fail: (error: Error) => void = () => {};
+    mockSessionStore.setGuestsMustSignIn.mockReturnValue(new Promise<void>((_, reject) => (fail = reject)));
+    render(<HostSessionModal />);
+    const toggle = screen.getByRole("switch", { name: "Guests must sign in" });
+
+    fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-checked", "false");
-    expect(toggle).toBeEnabled();
+
+    fail(new Error("Network error: offline"));
+    await waitFor(() => expect(mockNotify).toHaveBeenCalled());
+    expect(toggle).toHaveAttribute("aria-checked", "false");
   });
 });

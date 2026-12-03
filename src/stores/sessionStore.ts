@@ -177,7 +177,11 @@ interface SessionState {
   stopHosting: () => Promise<void>;
   refreshHostedSession: () => Promise<void>;
   restoreHostedSession: () => Promise<void>;
-  /** Turn "Guests must sign in" on or off for the hosted session. Throws when the server refuses. */
+  /**
+   * Turn "Guests must sign in" on or off for the hosted session. Throws on any failure (no hosted
+   * session, expired sign-in as ApiError 401, network or server error); does nothing while another
+   * change is in flight.
+   */
   setGuestsMustSignIn: (guestsMustSignIn: boolean) => Promise<void>;
   openHostModal: () => void;
   closeHostModal: () => void;
@@ -1217,7 +1221,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       }
       if (!tokens || !isTokenValid(tokens.expires_at)) {
         log.error("Cannot change guest sign-in setting: not authenticated");
-        throw new Error("Session expired. Please sign in again.");
+        throw new ApiError(401, "Session expired. Please sign in again.");
       }
 
       const stored = await hostedSessionService.setGuestsMustSignIn(
