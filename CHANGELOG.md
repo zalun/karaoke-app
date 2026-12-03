@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- While an update downloads, the notification shows how much is done and stays on screen until the download ends (#268)
+
+### Fixed
+- macOS: after "Install & restart", the app opens in front of other windows (#272). This takes effect from the update after the one that brings this fix
+
 ## [0.10.1] - 2026-12-03
 
 ### Fixed

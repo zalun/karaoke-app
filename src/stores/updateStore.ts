@@ -1,5 +1,5 @@
 import { updateService, createLogger } from "../services";
-import type { UpdateInfo } from "../services/update";
+import type { DownloadProgress, UpdateInfo } from "../services/update";
 import { notify, useNotificationStore, type NotificationAction } from "./notificationStore";
 
 const log = createLogger("UpdateCheck");
@@ -74,6 +74,19 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
+const BYTES_PER_MB = 1024 * 1024;
+
+/** Text of the notification shown while the update downloads */
+export function downloadMessage(version: string, progress?: DownloadProgress): string {
+  if (!progress) {
+    return `Downloading update ${version}… HomeKaraoke restarts when it is ready.`;
+  }
+  const amount = progress.total
+    ? `${Math.min(100, Math.floor((progress.downloaded / progress.total) * 100))}%`
+    : `${(progress.downloaded / BYTES_PER_MB).toFixed(1)} MB`;
+  return `Downloading update ${version}: ${amount}. HomeKaraoke restarts when it is ready.`;
+}
+
 /**
  * Download and install the update, then restart into it. On failure the user
  * keeps the current version and gets the release page link instead.
@@ -86,13 +99,23 @@ export async function installUpdate(info: UpdateInfo): Promise<void> {
   }
   isInstalling = true;
 
-  showNow(
-    "info",
-    `Downloading update ${info.latest_version}… HomeKaraoke restarts when it is ready.`
-  );
+  showNow("info", downloadMessage(info.latest_version));
+  // Progress goes into the download notification. If it auto-hid during a slow
+  // stretch, or another message replaced it, the next progress shows it again.
+  let progressNotificationId = useNotificationStore.getState().current?.id;
+  const onProgress = (progress: DownloadProgress) => {
+    const message = downloadMessage(info.latest_version, progress);
+    const updated =
+      progressNotificationId !== undefined &&
+      useNotificationStore.getState().update(progressNotificationId, message);
+    if (!updated) {
+      showNow("info", message);
+      progressNotificationId = useNotificationStore.getState().current?.id;
+    }
+  };
 
   try {
-    await updateService.install();
+    await updateService.install(onProgress);
   } catch (err) {
     log.error("Update install failed", err);
     showNow("error", `Could not install the update: ${errorMessage(err)}`, {

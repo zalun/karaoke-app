@@ -327,10 +327,35 @@ pub async fn update_check() -> Result<UpdateInfo, UpdateError> {
 /// Only macOS releases ship signed updater archives (see release.yml)
 const CAN_INSTALL_IN_APP: bool = cfg!(target_os = "macos");
 
-/// Download, verify and install the latest release from the updater endpoint.
+/// Download progress sent to the frontend while an update downloads
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DownloadProgress {
+    /// Bytes downloaded so far
+    pub downloaded: u64,
+    /// Size of the download, when the server reports it
+    pub total: Option<u64>,
+}
+
+/// Without a known size, report progress every 1 MB
+const PROGRESS_STEP_UNKNOWN_TOTAL: u64 = 1024 * 1024;
+
+/// Whether progress moved far enough since `before` to report it: one more
+/// whole percent of `total`, or one more MB when the size is unknown
+fn progress_worth_reporting(before: u64, now: u64, total: Option<u64>) -> bool {
+    match total {
+        Some(total) if total > 0 => before * 100 / total != now * 100 / total,
+        _ => before / PROGRESS_STEP_UNKNOWN_TOTAL != now / PROGRESS_STEP_UNKNOWN_TOTAL,
+    }
+}
+
+/// Download, verify and install the latest release from the updater endpoint,
+/// sending download progress to `on_progress`.
 /// The new version runs after `update_restart`.
 #[tauri::command]
-pub async fn update_install(app: tauri::AppHandle) -> Result<(), UpdateError> {
+pub async fn update_install(
+    app: tauri::AppHandle,
+    on_progress: tauri::ipc::Channel<DownloadProgress>,
+) -> Result<(), UpdateError> {
     use tauri_plugin_updater::UpdaterExt;
 
     let install_err = |e: tauri_plugin_updater::Error| {
@@ -354,15 +379,25 @@ pub async fn update_install(app: tauri::AppHandle) -> Result<(), UpdateError> {
         update.current_version, update.version
     );
     // Log progress every 10 MB rather than per chunk, to keep the log readable
-    const PROGRESS_LOG_STEP: usize = 10 * 1024 * 1024;
-    let mut downloaded: usize = 0;
+    const PROGRESS_LOG_STEP: u64 = 10 * 1024 * 1024;
+    let mut downloaded: u64 = 0;
+    // Report the failure to send progress once; the download itself goes on
+    let mut progress_send_failed = false;
     update
         .download_and_install(
             |chunk, total| {
                 let before = downloaded;
-                downloaded += chunk;
+                downloaded += chunk as u64;
                 if downloaded / PROGRESS_LOG_STEP > before / PROGRESS_LOG_STEP {
                     debug!("update_install: downloaded {} of {:?} bytes", downloaded, total);
+                }
+                if progress_worth_reporting(before, downloaded, total) {
+                    if let Err(e) = on_progress.send(DownloadProgress { downloaded, total }) {
+                        if !progress_send_failed {
+                            warn!("update_install: could not send download progress: {}", e);
+                            progress_send_failed = true;
+                        }
+                    }
                 }
             },
             || info!("update_install: download finished"),
@@ -405,6 +440,23 @@ fn is_valid_cached_response(version: &str, release_url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_is_reported_once_per_percent_of_a_known_total() {
+        assert!(!progress_worth_reporting(0, 9, Some(1000)));
+        assert!(progress_worth_reporting(9, 10, Some(1000)));
+        assert!(!progress_worth_reporting(10, 19, Some(1000)));
+        assert!(progress_worth_reporting(990, 1000, Some(1000)));
+    }
+
+    #[test]
+    fn progress_is_reported_once_per_mb_without_a_total() {
+        let mb = PROGRESS_STEP_UNKNOWN_TOTAL;
+        assert!(!progress_worth_reporting(0, mb - 1, None));
+        assert!(progress_worth_reporting(mb - 1, mb, None));
+        // A zero total counts as unknown instead of dividing by zero
+        assert!(progress_worth_reporting(mb - 1, mb, Some(0)));
+    }
 
     #[test]
     fn test_parse_version() {

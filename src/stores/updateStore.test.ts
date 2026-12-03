@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import type { UpdateInfo } from "../services/update";
+import type { DownloadProgress, UpdateInfo } from "../services/update";
 
 const mockCheck = vi.fn();
 const mockInstall = vi.fn();
 const mockRestart = vi.fn();
 const mockNotify = vi.fn();
 const mockDismiss = vi.fn();
+const mockUpdate = vi.fn();
+const NOTIFICATION_ID = "download-notification";
 
 vi.mock("../services", () => ({
   updateService: {
@@ -23,7 +25,13 @@ vi.mock("../services", () => ({
 
 vi.mock("./notificationStore", () => ({
   notify: (...args: unknown[]) => mockNotify(...args),
-  useNotificationStore: { getState: () => ({ dismiss: mockDismiss }) },
+  useNotificationStore: {
+    getState: () => ({
+      dismiss: mockDismiss,
+      update: mockUpdate,
+      current: { id: NOTIFICATION_ID },
+    }),
+  },
 }));
 
 const RELEASE_URL = "https://github.com/zalun/karaoke-app/releases/tag/v9.9.9";
@@ -73,10 +81,51 @@ describe("installUpdate", () => {
     vi.useFakeTimers();
     mockInstall.mockResolvedValue(undefined);
     mockRestart.mockResolvedValue(undefined);
+    mockUpdate.mockReturnValue(true);
   });
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  /** Make install() report the given progress values, then finish */
+  function installReporting(...progress: DownloadProgress[]) {
+    mockInstall.mockImplementation(async (onProgress: (p: DownloadProgress) => void) => {
+      progress.forEach(onProgress);
+    });
+  }
+
+  it("shows the download percentage in the download notification", async () => {
+    installReporting({ downloaded: 0, total: 2000 }, { downloaded: 1000, total: 2000 });
+    const { installUpdate } = await loadStore();
+
+    await runInstall(installUpdate);
+
+    expect(mockUpdate).toHaveBeenNthCalledWith(
+      1,
+      NOTIFICATION_ID,
+      "Downloading update v9.9.9: 0%. HomeKaraoke restarts when it is ready."
+    );
+    expect(mockUpdate).toHaveBeenNthCalledWith(
+      2,
+      NOTIFICATION_ID,
+      "Downloading update v9.9.9: 50%. HomeKaraoke restarts when it is ready."
+    );
+  });
+
+  it("shows the progress again when the download notification was hidden", async () => {
+    mockUpdate.mockReturnValueOnce(false);
+    installReporting({ downloaded: 1, total: 100 }, { downloaded: 2, total: 100 });
+    const { installUpdate } = await loadStore();
+
+    await runInstall(installUpdate);
+
+    expect(mockNotify).toHaveBeenCalledWith(
+      "info",
+      "Downloading update v9.9.9: 1%. HomeKaraoke restarts when it is ready."
+    );
+    // The next progress updates the notification shown again
+    expect(mockUpdate).toHaveBeenCalledTimes(2);
   });
 
   /** Run an install through the "Restarting…" delay */
@@ -162,6 +211,31 @@ describe("installUpdate", () => {
     expect(mockNotify).toHaveBeenCalledWith(
       "warning",
       "Update installed. Restart HomeKaraoke to use it."
+    );
+  });
+});
+
+describe("downloadMessage", () => {
+  it("names only the version before any progress arrives", async () => {
+    const { downloadMessage } = await loadStore();
+
+    expect(downloadMessage("v9.9.9")).toBe(
+      "Downloading update v9.9.9… HomeKaraoke restarts when it is ready."
+    );
+  });
+
+  it("shows whole percents and never more than 100%", async () => {
+    const { downloadMessage } = await loadStore();
+
+    expect(downloadMessage("v9.9.9", { downloaded: 999, total: 1000 })).toContain(": 99%.");
+    expect(downloadMessage("v9.9.9", { downloaded: 1200, total: 1000 })).toContain(": 100%.");
+  });
+
+  it("shows megabytes when the download size is unknown", async () => {
+    const { downloadMessage } = await loadStore();
+
+    expect(downloadMessage("v9.9.9", { downloaded: 3.5 * 1024 * 1024, total: null })).toContain(
+      ": 3.5 MB."
     );
   });
 });

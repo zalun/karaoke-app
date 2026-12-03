@@ -41,6 +41,12 @@ interface NotificationState {
 
   // Actions
   notify: (type: NotificationType, message: string, action?: NotificationAction) => void;
+  /**
+   * Replace the message of the visible notification `id` and restart its
+   * auto-hide timer, so a notification that reports progress stays on screen.
+   * Returns false when `id` is no longer visible.
+   */
+  update: (id: string, message: string) => boolean;
   dismiss: () => void;
   toggleShowLast: () => void;
   hideLastIndicator: () => void;
@@ -159,6 +165,34 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         }, ANIMATION_DURATION_MS);
       }
     }, AUTO_HIDE_TIMEOUTS[notification.type]);
+  },
+
+  update: (id, message) => {
+    const { current, isVisible, isHiding } = get();
+    if (!current || current.id !== id || !isVisible || isHiding) {
+      return false;
+    }
+
+    const updated: Notification = { ...current, message };
+    set((state) => ({
+      current: updated,
+      // Keep the indicator in sync when it shows this notification
+      lastNotification: state.lastNotification?.id === id ? updated : state.lastNotification,
+    }));
+
+    clearAllTimeouts();
+    autoHideTimeoutId = setTimeout(() => {
+      if (get().isVisible && get().current?.id === id) {
+        set({ isHiding: true });
+        animationTimeoutId = setTimeout(() => {
+          if (get().current?.id === id) {
+            set({ isVisible: false, isHiding: false, moreCount: 0 });
+            void emitSignal(APP_SIGNALS.NOTIFICATION_HIDDEN, { id });
+          }
+        }, ANIMATION_DURATION_MS);
+      }
+    }, AUTO_HIDE_TIMEOUTS[updated.type]);
+    return true;
   },
 
   dismiss: () => {
