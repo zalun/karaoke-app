@@ -240,6 +240,7 @@ function resetStoreState() {
     activeSingerId: null,
     queueSingerAssignments: new Map(),
     hostedSession: null,
+    isSavingGuestsMustSignIn: false,
     showHostModal: false,
     showHostedByOtherUserDialog: false,
     pendingRequests: [],
@@ -4865,6 +4866,31 @@ describe("sessionStore - Guests must sign in", () => {
 
     await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toThrow("No hosted session");
     expect(hostedSessionService.setGuestsMustSignIn).not.toHaveBeenCalled();
+  });
+
+  it("marks the change as in flight and ignores a second one meanwhile", async () => {
+    let finish: (value: boolean) => void = () => {};
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockReturnValue(
+      new Promise<boolean>((resolve) => (finish = resolve))
+    );
+
+    const first = useSessionStore.getState().setGuestsMustSignIn(true);
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(true);
+    await useSessionStore.getState().setGuestsMustSignIn(false);
+    finish(true);
+    await first;
+
+    expect(hostedSessionService.setGuestsMustSignIn).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(false);
+    expect(useSessionStore.getState().hostedSession?.guestsMustSignIn).toBe(true);
+  });
+
+  it("clears the in-flight mark after a failure", async () => {
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockRejectedValue(new Error("offline"));
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toThrow("offline");
+
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(false);
   });
 
   it("does not touch a different hosted session that started meanwhile", async () => {

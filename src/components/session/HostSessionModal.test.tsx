@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { HostSessionModal } from "./HostSessionModal";
+import { ApiError } from "../../services/hostedSession";
 
 interface MockHostedSession {
   id: string;
@@ -17,6 +18,7 @@ interface MockSessionState {
   closeHostModal: ReturnType<typeof vi.fn>;
   stopHosting: ReturnType<typeof vi.fn>;
   setGuestsMustSignIn: ReturnType<typeof vi.fn>;
+  isSavingGuestsMustSignIn: boolean;
 }
 
 interface MockSettingsState {
@@ -75,6 +77,7 @@ function setup(autoAccept: boolean, guestsMustSignIn = false) {
     closeHostModal: vi.fn(),
     stopHosting: vi.fn(),
     setGuestsMustSignIn: vi.fn().mockResolvedValue(undefined),
+    isSavingGuestsMustSignIn: false,
   };
   mockSettingsStore = {
     settings: {
@@ -135,18 +138,23 @@ describe("HostSessionModal — Guests must sign in", () => {
     expect(mockNotify).not.toHaveBeenCalled();
   });
 
-  it("is turned off while the change is being saved", async () => {
+  it("is turned off while a change is being saved", () => {
     setup(true);
-    let finish: () => void = () => {};
-    mockSessionStore.setGuestsMustSignIn.mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
+    mockSessionStore.isSavingGuestsMustSignIn = true;
     render(<HostSessionModal />);
-    const toggle = screen.getByRole("switch", { name: "Guests must sign in" });
+    expect(screen.getByRole("switch", { name: "Guests must sign in" })).toBeDisabled();
+  });
 
-    fireEvent.click(toggle);
+  it("says when the website does not support the setting yet", async () => {
+    setup(true);
+    mockSessionStore.setGuestsMustSignIn.mockRejectedValue(new ApiError(400, "No valid fields to update"));
+    render(<HostSessionModal />);
 
-    await waitFor(() => expect(toggle).toBeDisabled());
-    finish();
-    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(screen.getByRole("switch", { name: "Guests must sign in" }));
+
+    await waitFor(() =>
+      expect(mockNotify).toHaveBeenCalledWith("error", "The website does not support this setting yet.")
+    );
   });
 
   it("tells the host when the change failed", async () => {

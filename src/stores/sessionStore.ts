@@ -135,6 +135,8 @@ interface SessionState {
 
   // Hosted session state (for remote guest access)
   hostedSession: HostedSession | null;
+  // A "Guests must sign in" change is in flight (kept here, not in the modal, so reopening it does not allow a second one)
+  isSavingGuestsMustSignIn: boolean;
   showHostModal: boolean;
   // Dialog shown when another user was hosting this session (RESTORE-006)
   showHostedByOtherUserDialog: boolean;
@@ -221,6 +223,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   recentSessions: [],
   recentSessionSingers: new Map(),
   hostedSession: null,
+  isSavingGuestsMustSignIn: false,
   showHostModal: false,
   showHostedByOtherUserDialog: false,
   pendingRequests: [],
@@ -1197,21 +1200,26 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   setGuestsMustSignIn: async (guestsMustSignIn: boolean) => {
-    const { hostedSession } = get();
+    const { hostedSession, isSavingGuestsMustSignIn } = get();
     if (!hostedSession) {
       throw new Error("No hosted session");
     }
-
-    let tokens = await authService.getTokens();
-    if (tokens && !isTokenValid(tokens.expires_at)) {
-      tokens = await authService.refreshTokenIfNeeded();
-    }
-    if (!tokens || !isTokenValid(tokens.expires_at)) {
-      log.error("Cannot change guest sign-in setting: not authenticated");
-      throw new Error("Session expired. Please sign in again.");
+    if (isSavingGuestsMustSignIn) {
+      log.debug("Skipping guest sign-in change: another one is in flight");
+      return;
     }
 
+    set({ isSavingGuestsMustSignIn: true });
     try {
+      let tokens = await authService.getTokens();
+      if (tokens && !isTokenValid(tokens.expires_at)) {
+        tokens = await authService.refreshTokenIfNeeded();
+      }
+      if (!tokens || !isTokenValid(tokens.expires_at)) {
+        log.error("Cannot change guest sign-in setting: not authenticated");
+        throw new Error("Session expired. Please sign in again.");
+      }
+
       const stored = await hostedSessionService.setGuestsMustSignIn(
         tokens.access_token,
         hostedSession.id,
@@ -1229,6 +1237,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const message = error instanceof Error ? error.message : String(error);
       log.error(`Failed to change guest sign-in setting: ${message}`);
       throw error;
+    } finally {
+      set({ isSavingGuestsMustSignIn: false });
     }
   },
 

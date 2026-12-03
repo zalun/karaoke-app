@@ -4,9 +4,17 @@ import { useSessionStore } from "../../stores";
 import { useSettingsStore, SETTINGS_KEYS } from "../../stores/settingsStore";
 import { notify } from "../../stores/notificationStore";
 import { JoinCodeQR } from "./JoinCodeQR";
+import { ApiError } from "../../services/hostedSession";
 
 export function HostSessionModal() {
-  const { hostedSession, showHostModal, closeHostModal, stopHosting, setGuestsMustSignIn } = useSessionStore();
+  const {
+    hostedSession,
+    showHostModal,
+    closeHostModal,
+    stopHosting,
+    setGuestsMustSignIn,
+    isSavingGuestsMustSignIn,
+  } = useSessionStore();
   // Auto-accept is on by default; only badge when the host has opted into manual approval.
   const manualApproval = useSettingsStore(
     (state) => state.settings[SETTINGS_KEYS.AUTO_ACCEPT_GUEST_REQUESTS] === "false",
@@ -14,7 +22,6 @@ export function HostSessionModal() {
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [isStoppingHost, setIsStoppingHost] = useState(false);
-  const [isSavingSignIn, setIsSavingSignIn] = useState(false);
 
   if (!showHostModal || !hostedSession) {
     return null;
@@ -41,14 +48,17 @@ export function HostSessionModal() {
   };
 
   const handleToggleGuestsMustSignIn = async () => {
-    setIsSavingSignIn(true);
     try {
       await setGuestsMustSignIn(!hostedSession.guestsMustSignIn);
-    } catch {
-      // Logged in the store; the switch keeps the value the server has
-      notify("error", "Could not change the sign-in setting. Try again.");
-    } finally {
-      setIsSavingSignIn(false);
+    } catch (error) {
+      // Logged in the store; the switch keeps the value the server has.
+      // A website without the setting answers 400: trying again will not help.
+      notify(
+        "error",
+        error instanceof ApiError && error.statusCode === 400
+          ? "The website does not support this setting yet."
+          : "Could not change the sign-in setting. Try again."
+      );
     }
   };
 
@@ -161,7 +171,7 @@ export function HostSessionModal() {
             aria-labelledby="guests-must-sign-in-label"
             aria-describedby="guests-must-sign-in-description"
             onClick={handleToggleGuestsMustSignIn}
-            disabled={isSavingSignIn}
+            disabled={isSavingGuestsMustSignIn}
             data-testid="guests-must-sign-in-switch"
             className={`relative shrink-0 w-11 h-6 rounded-full transition-colors disabled:opacity-50 ${
               hostedSession.guestsMustSignIn ? "bg-blue-600" : "bg-gray-600"
