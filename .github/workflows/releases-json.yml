@@ -29,6 +29,7 @@ concurrency:
 
 env:
   BUCKET: homekaraoke-releases
+  # The website reads this address (RELEASES_JSON_URL in its lib/constants.ts).
   PUBLIC_URL: https://pub-48f9221956974b41b90762fea01f84c0.r2.dev/releases.json
 
 jobs:
@@ -62,7 +63,15 @@ jobs:
 
       - name: Check the public file
         run: |
-          set -euo pipefail
-          curl --fail --silent --show-error --retry 5 --retry-all-errors \
-            "$PUBLIC_URL" --output "$RUNNER_TEMP/public.json"
-          cmp "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/public.json"
+          for ATTEMPT in 1 2 3 4 5; do
+            if curl --fail --silent --show-error --max-time 30 \
+                "$PUBLIC_URL" --output "$RUNNER_TEMP/public.json" \
+              && cmp "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/public.json"; then
+              echo "The public file is up to date"
+              exit 0
+            fi
+            echo "Attempt $ATTEMPT: the public file is not the new one yet"
+            sleep 10
+          done
+          echo "::error::$PUBLIC_URL does not serve the uploaded file"
+          exit 1

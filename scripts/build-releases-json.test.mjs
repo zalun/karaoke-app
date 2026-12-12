@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { buildReleasesJson, compareTags } from "./build-releases-json.mjs";
 
@@ -113,5 +114,28 @@ describe("buildReleasesJson", () => {
     const input = [release("v0.10.1")];
     expect(() => buildReleasesJson(input, "v0.11.0")).toThrow("v0.11.0 is not published");
     expect(() => buildReleasesJson(input, "v0.10.1")).not.toThrow();
+  });
+});
+
+describe("command line", () => {
+  // The input shape of `gh api --paginate --slurp`: an array of pages.
+  const pages = JSON.stringify([[release("v0.10.1")], [release("v0.9.1")]]);
+  const run = (...args) =>
+    spawnSync(process.execPath, ["scripts/build-releases-json.mjs", ...args], {
+      input: pages,
+      encoding: "utf8",
+    });
+
+  it("joins the pages and prints the list", () => {
+    // The workflow passes an empty tag when it is run by hand.
+    const { status, stdout } = run("");
+    expect(status).toBe(0);
+    expect(JSON.parse(stdout).releases.map((r) => r.version)).toEqual(["0.10.1", "0.9.1"]);
+  });
+
+  it("exits with an error when the required release is missing", () => {
+    const { status, stdout } = run("v0.11.0");
+    expect(status).toBe(1);
+    expect(stdout).toBe("");
   });
 });

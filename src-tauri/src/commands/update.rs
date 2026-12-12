@@ -546,8 +546,9 @@ mod tests {
         assert_eq!(response.version, "0.5.9");
     }
 
-    /// The body homekaraoke.app/api/latest-version returns, saved from the website
-    /// and not written by hand. A hand-written one hid a missing releaseUrl (#209).
+    /// The fixture is a response of the website's /api/latest-version route, saved
+    /// from a local production build. A hand-written one hid that the real response
+    /// had no releaseUrl (#209).
     #[test]
     fn test_website_response_is_accepted() {
         let json = include_str!("../../testdata/latest-version.json");

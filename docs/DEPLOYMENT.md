@@ -296,12 +296,13 @@ Generated once with `npx tauri signer generate -w ~/.tauri/homekaraoke.key`. The
 
 homekaraoke.app takes the version and the download links from `releases.json` in the Cloudflare R2 bucket `homekaraoke-releases`. The installers themselves stay on GitHub Releases.
 
-The **Publish releases.json** workflow (`.github/workflows/releases-json.yml`) builds the whole file from the published GitHub Releases each time. `release.yml` runs it after it publishes a release. The website picks up a new file within about an hour.
+The **Publish releases.json** workflow (`.github/workflows/releases-json.yml`) builds the whole file from the published GitHub Releases each time. `release.yml` runs it after it publishes a release. The website picks up a new file within about 20 minutes.
 
-Run it by hand after you change a release that is already public:
+Run it by hand after you change a release that is already public, and check that the run passed:
 
 ```bash
 gh workflow run releases-json.yml
+gh run list --workflow releases-json.yml --limit 1
 ```
 
 If only this job failed during a release, the release itself is fine. Re-run the job; do not rebuild the app.
@@ -309,8 +310,9 @@ If only this job failed during a release, the release itself is fine. Re-run the
 ### Withdrawing a release
 
 1. Mark the bad release as a pre-release: `gh release edit vX.Y.Z --prerelease`. GitHub then treats the previous release as the latest one, so the macOS updater stops offering the bad version.
-2. Run `gh workflow run releases-json.yml`. The website goes back to the previous version.
-3. Publish a fix with a **higher** version number. Users who already installed the bad version do not go back on their own.
+2. Run `gh workflow run releases-json.yml` and check that the run passed.
+3. After about 20 minutes check the website: `curl -si https://homekaraoke.app/api/latest-version`. It must show the previous version, and `x-cache` must not be `STALE` or `SNAPSHOT`. Those two mean that the website cannot read the new file.
+4. Publish a fix with a **higher** version number. Users who already installed the bad version do not go back on their own.
 
 Never replace the files of a withdrawn version with fixed ones under the same number.
 
