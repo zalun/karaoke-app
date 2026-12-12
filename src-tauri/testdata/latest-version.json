@@ -1,0 +1,63 @@
+{
+  "version": "0.10.1",
+  "publishedAt": "2026-12-03T11:57:29Z",
+  "releaseUrl": "https://github.com/zalun/karaoke-app/releases/tag/v0.10.1",
+  "downloads": [
+    {
+      "platform": "linux-rpm",
+      "label": "Linux (Fedora/RHEL)",
+      "description": ".rpm package for dnf/yum systems",
+      "url": "https://github.com/zalun/karaoke-app/releases/download/v0.10.1/HomeKaraoke-0.10.1-1.x86_64.rpm",
+      "filename": "HomeKaraoke-0.10.1-1.x86_64.rpm",
+      "size": 12701489
+    },
+    {
+      "platform": "macos-arm",
+      "label": "macOS (Apple Silicon)",
+      "description": "For M1, M2, M3, and newer Macs",
+      "url": "https://github.com/zalun/karaoke-app/releases/download/v0.10.1/HomeKaraoke_0.10.1_aarch64.dmg",
+      "filename": "HomeKaraoke_0.10.1_aarch64.dmg",
+      "size": 10005976
+    },
+    {
+      "platform": "linux-appimage",
+      "label": "Linux (AppImage)",
+      "description": "Universal Linux package",
+      "url": "https://github.com/zalun/karaoke-app/releases/download/v0.10.1/HomeKaraoke_0.10.1_amd64.AppImage",
+      "filename": "HomeKaraoke_0.10.1_amd64.AppImage",
+      "size": 89156088
+    },
+    {
+      "platform": "linux-deb",
+      "label": "Linux (Debian/Ubuntu)",
+      "description": ".deb package for apt-based systems",
+      "url": "https://github.com/zalun/karaoke-app/releases/download/v0.10.1/HomeKaraoke_0.10.1_amd64.deb",
+      "filename": "HomeKaraoke_0.10.1_amd64.deb",
+      "size": 12700806
+    },
+    {
+      "platform": "windows-exe",
+      "label": "Windows (Installer)",
+      "description": ".exe installer for Windows",
+      "url": "https://github.com/zalun/karaoke-app/releases/download/v0.10.1/HomeKaraoke_0.10.1_x64-setup.exe",
+      "filename": "HomeKaraoke_0.10.1_x64-setup.exe",
+      "size": 5915737
+    },
+    {
+      "platform": "macos-intel",
+      "label": "macOS (Intel)",
+      "description": "For older Intel-based Macs",
+      "url": "https://github.com/zalun/karaoke-app/releases/download/v0.10.1/HomeKaraoke_0.10.1_x64.dmg",
+      "filename": "HomeKaraoke_0.10.1_x64.dmg",
+      "size": 10679711
+    },
+    {
+      "platform": "windows-msi",
+      "label": "Windows (MSI)",
+      "description": ".msi package for Windows",
+      "url": "https://github.com/zalun/karaoke-app/releases/download/v0.10.1/HomeKaraoke_0.10.1_x64_en-US.msi",
+      "filename": "HomeKaraoke_0.10.1_x64_en-US.msi",
+      "size": 8568832
+    }
+  ]
+}

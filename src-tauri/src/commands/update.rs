@@ -545,4 +545,20 @@ mod tests {
         let response: CachedVersionResponse = serde_json::from_str(json_minimal).unwrap();
         assert_eq!(response.version, "0.5.9");
     }
+
+    /// The fixture is a response of the website's /api/latest-version route, saved
+    /// from a local production build. A hand-written one hid that the real response
+    /// had no releaseUrl (#209).
+    #[test]
+    fn test_website_response_is_accepted() {
+        let json = include_str!("../../testdata/latest-version.json");
+
+        let response: CachedVersionResponse = serde_json::from_str(json).unwrap();
+
+        assert_eq!(response.version, "0.10.1");
+        assert!(is_valid_cached_response(
+            &response.version,
+            &response.release_url
+        ));
+    }
 }

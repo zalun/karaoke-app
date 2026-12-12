@@ -89,6 +89,9 @@ After CI creates a release with its DMG:
 ./scripts/build-and-release.sh v0.6.4
 
 # The script automatically replaces the existing DMG asset
+
+# 2. If the release is already public, refresh the size and checksum in releases.json
+gh workflow run releases-json.yml
 ```
 
 ## Apple Notarization
@@ -257,6 +260,8 @@ Configure these in repository Settings → Secrets:
 | `APPLE_TEAM_ID` | Team ID (e.g., DCXDSQYXM7) |
 | `TAURI_SIGNING_PRIVATE_KEY` | Updater signing key (contents of `~/.tauri/homekaraoke.key`) |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password of the updater signing key |
+| `R2_ACCOUNT_ID` | Cloudflare account ID |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 API token with **Object Read & Write** on the `homekaraoke-releases` bucket only |
 
 ### Getting an App-Specific Password
 
@@ -286,6 +291,30 @@ The release workflow produces the files:
 Generated once with `npx tauri signer generate -w ~/.tauri/homekaraoke.key`. The public key (`homekaraoke.key.pub`) is in `tauri.conf.json`; the private key and its password are the two `TAURI_SIGNING_*` secrets.
 
 **Keep a backup of the private key and password outside GitHub.** Installed apps accept only updates signed with this key. If it is lost, a new key needs a new public key in the app, so every existing install has to be updated by hand once.
+
+## Release List for the Website (`releases.json`)
+
+homekaraoke.app takes the version and the download links from `releases.json` in the Cloudflare R2 bucket `homekaraoke-releases`. The installers themselves stay on GitHub Releases.
+
+The **Publish releases.json** workflow (`.github/workflows/releases-json.yml`) builds the whole file from the published GitHub Releases each time. `release.yml` runs it after it publishes a release. The website picks up a new file within about 20 minutes.
+
+Run it by hand after you change a release that is already public, and check that the run passed:
+
+```bash
+gh workflow run releases-json.yml
+gh run list --workflow releases-json.yml --limit 1
+```
+
+If only this job failed during a release, the release itself is fine. Re-run the job; do not rebuild the app.
+
+### Withdrawing a release
+
+1. Mark the bad release as a pre-release: `gh release edit vX.Y.Z --prerelease`. GitHub then treats the previous release as the latest one, so the macOS updater stops offering the bad version.
+2. Run `gh workflow run releases-json.yml` and check that the run passed.
+3. After about 20 minutes check the website: `curl -si https://homekaraoke.app/api/latest-version`. It must show the previous version, and `x-cache` must not be `STALE` or `SNAPSHOT`. Those two mean that the website cannot read the new file.
+4. Publish a fix with a **higher** version number. Users who already installed the bad version do not go back on their own.
+
+Never replace the files of a withdrawn version with fixed ones under the same number.
 
 ## Troubleshooting
 
