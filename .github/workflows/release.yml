@@ -745,3 +745,20 @@ jobs:
 
           # Publish the release
           gh release edit ${{ github.ref_name }} --draft=false --repo=${{ github.repository }}
+
+  # Tells homekaraoke.app about the release. Runs after publishing, because the
+  # links to draft assets do not work for visitors. A failure here leaves the
+  # release itself published; re-run this job or the "Publish releases.json"
+  # workflow, there is no need to rebuild the app.
+  publish-releases-json:
+    needs: publish-release
+    if: always() && needs.publish-release.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/releases-json.yml
+    with:
+      required-tag: ${{ github.ref_name }}
+    secrets:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

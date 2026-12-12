@@ -1,0 +1,68 @@
+name: Publish releases.json
+
+# Rebuilds releases.json from the published GitHub Releases and uploads it to
+# Cloudflare R2, where homekaraoke.app reads it. release.yml calls this after it
+# publishes a release. Run it by hand after changing a published release, for
+# example after replacing a DMG or withdrawing a version.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      required-tag:
+        description: Fail unless this release is in the list
+        type: string
+        default: ''
+    secrets:
+      R2_ACCOUNT_ID:
+        required: true
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: releases-json
+
+env:
+  BUCKET: homekaraoke-releases
+  PUBLIC_URL: https://pub-48f9221956974b41b90762fea01f84c0.r2.dev/releases.json
+
+jobs:
+  publish:
+    name: Publish releases.json
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build releases.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUIRED_TAG: ${{ inputs.required-tag }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" \
+            | node scripts/build-releases-json.mjs "$REQUIRED_TAG" > "$RUNNER_TEMP/releases.json"
+          jq -r '.releases[0] | "Latest: \(.version), \(.installers | length) installers"' "$RUNNER_TEMP/releases.json"
+
+      - name: Upload to R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          AWS_DEFAULT_REGION: auto
+        run: |
+          aws s3 cp "$RUNNER_TEMP/releases.json" "s3://$BUCKET/releases.json" \
+            --content-type application/json \
+            --cache-control "public, max-age=300"
+
+      - name: Check the public file
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 5 --retry-all-errors \
+            "$PUBLIC_URL" --output "$RUNNER_TEMP/public.json"
+          cmp "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/public.json"
