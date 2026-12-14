@@ -8,6 +8,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- macOS: after "Install & restart", the app opens in front of other windows (#272). This takes effect from the update after the one that brings this fix
+
+## [0.10.1] - 2026-12-03
+
+### Fixed
+- Hosting a session online works again. In 0.10.0 it always failed with "Failed to host session. Please try again." (#269)
+  - The JavaScript and Rust parts of the app's HTTP plugin were different versions. The release now builds with the exact versions it was tested with
+
+## [0.10.0] - 2026-12-03
+
+### Added
+- "Guests must sign in" switch in the Session Hosted dialog (zalun/karaoke-website#62)
+  - With it on, guests need an account to join the hosted session; guests already in the session stay
+- On macOS, updates install from inside the app (#252)
+  - The update notification and Settings → About offer **Install & restart**: the app downloads the signed update, installs it and restarts
+  - If the install fails, the app shows the cause and offers the download link instead
+  - Windows and Linux keep the Download link
+  - The app can update itself only from 0.10.0 on, so users on 0.9.1 or older install this release by hand
+
+### Fixed
+- Signing in on Windows works (#257)
+  - Windows opened the sign-in link in a second copy of the app, so the copy you had open stayed signed out. The open window now receives the sign-in and comes to the front
+  - The sign-in token from a Google account was too long for Windows Credential Manager, so the app could not save it. The app now splits tokens across several shorter entries and still loads sessions saved by earlier versions
+  - On Windows and Linux, starting the app while it runs brings the open window to the front instead of opening a second copy
+- The Download button in the "Update available" notification did nothing (#250)
+- A hosted session now shows its name on the website. The app sent the name in a field the website does not read
+- The "YouTube Search Not Configured" screen explains both ways to enable search: a YouTube API key, or yt-dlp, with a link to the setup guide (#254)
+
+## [0.9.1] - 2026-10-19
+
+### Fixed
+- YouTube videos play again in yt-dlp mode (#245)
+  - YouTube stopped offering yt-dlp a single file with both video and audio, so playback failed with "Failed to switch to yt-dlp mode"
+  - On macOS the player now uses YouTube's HLS stream, which starts in a few seconds
+  - Elsewhere, and when HLS is unavailable, the app plays the separate video and audio streams together and keeps them in sync, including after seeking and while either one buffers
+  - Works in the main window and in the detached player
+
+## [0.9.0] - 2026-08-15
+
+### Fixed
+- Release workflow no longer publishes a macOS DMG that failed notarization (#239)
+  - The workflow uploaded the DMG before notarization ran. A failed or timed-out `notarytool` submission then left that non-notarized DMG in the release while the job still reported success, so macOS users would have hit the Gatekeeper "Apple cannot check it for malicious software" wall with nothing to signal why
+  - Notarization and stapling now run before the upload, and the job fails if either one does not succeed
+  - A failed run fetches the `notarytool` log, so you can find the cause without re-running the release
+  - The job now fails early when the Apple notarization secrets are missing, instead of surfacing that after a full release build
+  - When a required build does not complete, the draft release is renamed to `DO NOT PUBLISH - ...`. Nothing auto-publishes in that case, but the draft used to survive holding whatever artifacts had already uploaded, which looked complete enough to publish by hand. A later successful run restores the title
+- README described a pre-0.8.0 app (#239)
+  - Documented accounts and hosted sessions, missing since 0.8.0
+  - Dropped the macOS "right-click and Open" instruction. Releases are notarized and open on a double-click
+  - Described CDG as detection rather than playback, and listed which containers the system WebView actually plays
+  - Marked layout memory and auto-restore as macOS-only, matching the platform gates in the code
+  - Corrected the Linux token storage claim. `keychain.rs` documented a Secret Service backend that `Cargo.toml` never enables, so both the README and the module comment now point at #240
+
+### Changed
+- Guest song requests are now auto-accepted by default (#231)
+  - Incoming remote requests skip the approval modal and are added directly to the queue with singer auto-assignment
+  - Passive toast per accepted request ("<guest> added <song> to the queue")
+  - New "Auto-accept guest requests" toggle in Settings → Queue & History — turn off to restore manual approval
+  - When opted out, a `Manual approval: ON` badge appears in the Host Session modal as a visible reminder
+
+### Added
+- Error boundary around `DisplayRestoreDialog` (#56)
+  - A render error in the layout-restore prompt now shows a dismiss-able fallback instead of crashing the app
+  - Dismissing also drops the pending restore so the broken dialog won't immediately re-mount
+- Detached player window now stays on top of other windows (#178)
+  - Default ON, so the video stays visible while you browse or use other apps
+  - Hover-revealed pin button in the top-right toggles it on/off per session
+- OpenSpec-driven development workflow (#232)
+  - Workflow recorded in `CLAUDE.md` (issue → explore → propose → branch → apply → review-and-fix → e2e → archive → PR)
+  - First spec captured under `openspec/specs/hosted-session-requests/spec.md`
+  - `/opsx:{explore,propose,apply,archive}` slash commands and `openspec-*` skills checked in under `.claude/` so the workflow is reproducible for contributors
+  - Archived OpenSpec changes are tracked in git for PR review; in-flight changes remain ignored
+
+## [0.8.1] - 2026-05-15
+
+### Fixed
+- Hosted sessions failing with "User not loaded. Please sign in again." in released builds (#226)
+  - Root cause: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` were not passed to `npm run tauri build` in CI or in `scripts/build-and-release.sh`, so the Supabase client was never initialised in the shipped binary.
+  - CI and the local release script now require both variables and fail fast if either is missing.
+
+## [0.8.0] - 2026-02-19
+
 ### Added
 - User authentication with Supabase OAuth
   - Sign in with Google, Apple, or Email via external browser
@@ -49,6 +132,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Approved songs automatically added to queue
   - Keyboard accessible modal (Escape to close, Tab navigation, focus trap)
   - Lazy loading thumbnails for performance with many requests
+- Auto-assign singer when approving song requests (#215)
+  - Automatically creates or finds singer for guest based on user ID
+  - Returning guests are recognized across sessions
+  - Race condition protection for concurrent approvals
+
+### Changed
+- Use `user_id` instead of `session_guest_id` for guest identification (#222)
+  - More stable identifier that persists across sessions
+  - Enables reliable singer recognition for returning guests
 
 ## [0.7.7] - 2026-01-18
 
@@ -516,6 +608,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Queue and history management
 - Basic video player controls
 
+[0.8.0]: https://github.com/zalun/karaoke-app/compare/v0.7.7...v0.8.0
 [0.5.7-beta]: https://github.com/zalun/karaoke-app/compare/v0.5.6-beta...v0.5.7-beta
 [0.5.6-beta]: https://github.com/zalun/karaoke-app/compare/v0.5.5-beta...v0.5.6-beta
 [0.5.5-beta]: https://github.com/zalun/karaoke-app/compare/v0.5.4-beta...v0.5.5-beta

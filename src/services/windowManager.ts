@@ -27,11 +27,13 @@ const PLAYER_EVENTS = {
 export interface SongInfo {
   title: string;
   artist?: string;
-  singers?: Array<{ id: number; name: string; unique_name?: string | null; color: string }>;
+  singers?: Array<{ id: number; name: string; unique_name?: string | null; color: string; online_id?: string | null }>;
 }
 
 export interface PlayerState {
   streamUrl: string | null;
+  /** Separate audio stream when streamUrl is video-only (yt-dlp split formats) */
+  audioStreamUrl?: string | null;
   videoId?: string | null;
   playbackMode?: "youtube" | "ytdlp";
   isPlaying: boolean;
@@ -186,6 +188,7 @@ class WindowManager {
         decorations: true,
         titleBarStyle: "overlay",
         center: true,
+        alwaysOnTop: true,
       });
 
       // Wait for the window to be created

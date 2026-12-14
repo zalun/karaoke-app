@@ -490,11 +490,4 @@ await injectTauriMocks(page, {
 
 ## Future Expansion
 
-The signal system is designed for expansion. See `plan/207-app-signals.md` for:
-
-- Priority 2: Session & Queue initialization signals
-- Priority 3: Token refresh signals
-- Priority 4: Player & playback signals
-- Priority 5-8: Error recovery, availability checks, display coordination
-
-Each priority level can be implemented incrementally as needed.
+The signal system is designed for expansion: new signals can be added incrementally as needed.

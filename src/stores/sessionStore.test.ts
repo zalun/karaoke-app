@@ -35,6 +35,7 @@ vi.mock("../services", async (importOriginal) => {
       getActiveSinger: vi.fn(),
       setHostedSession: vi.fn(),
       updateHostedSessionStatus: vi.fn(),
+      findSingerByOnlineId: vi.fn(),
     },
     hostedSessionService: {
       getSession: vi.fn(),
@@ -44,6 +45,7 @@ vi.mock("../services", async (importOriginal) => {
       approveRequest: vi.fn(),
       rejectRequest: vi.fn(),
       approveAllRequests: vi.fn(),
+      setGuestsMustSignIn: vi.fn(),
     },
     getPersistedSessionId: vi.fn(),
     clearPersistedSessionId: vi.fn(),
@@ -105,6 +107,18 @@ vi.mock("./queueStore", () => ({
 // Mock notificationStore
 vi.mock("./notificationStore", () => ({
   notify: vi.fn(),
+}));
+
+// Mock settingsStore (getSetting; default mirrors production "true")
+vi.mock("./settingsStore", () => ({
+  SETTINGS_KEYS: {
+    AUTO_ACCEPT_GUEST_REQUESTS: "auto_accept_guest_requests",
+  },
+  useSettingsStore: {
+    getState: vi.fn(() => ({
+      getSetting: vi.fn(() => "true"),
+    })),
+  },
 }));
 
 // Mock authStore
@@ -170,6 +184,14 @@ import { authService } from "../services/auth";
 import { useQueueStore, flushPendingOperations } from "./queueStore";
 import { notify } from "./notificationStore";
 import { useAuthStore } from "./authStore";
+import { useSettingsStore } from "./settingsStore";
+
+function setAutoAccept(enabled: boolean) {
+  vi.mocked(useSettingsStore.getState).mockReturnValue({
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    getSetting: vi.fn(() => (enabled ? "true" : "false")),
+  } as any);
+}
 
 const mockSession: Session = {
   id: 1,
@@ -185,6 +207,7 @@ const mockSinger1: Singer = {
   color: "#ff0000",
   is_persistent: false,
   unique_name: null,
+  online_id: null,
 };
 
 const mockSinger2: Singer = {
@@ -193,6 +216,7 @@ const mockSinger2: Singer = {
   color: "#00ff00",
   is_persistent: false,
   unique_name: null,
+  online_id: null,
 };
 
 const mockSinger3: Singer = {
@@ -201,6 +225,7 @@ const mockSinger3: Singer = {
   color: "#0000ff",
   is_persistent: true,
   unique_name: "charlie123",
+  online_id: null,
 };
 
 function resetStoreState() {
@@ -215,6 +240,7 @@ function resetStoreState() {
     activeSingerId: null,
     queueSingerAssignments: new Map(),
     hostedSession: null,
+    isSavingGuestsMustSignIn: false,
     showHostModal: false,
     showHostedByOtherUserDialog: false,
     pendingRequests: [],
@@ -238,7 +264,7 @@ describe("sessionStore - Singer CRUD", () => {
 
       const singer = await useSessionStore.getState().createSinger("Alice", "#ff0000");
 
-      expect(sessionService.createSinger).toHaveBeenCalledWith("Alice", "#ff0000", false);
+      expect(sessionService.createSinger).toHaveBeenCalledWith("Alice", "#ff0000", false, undefined, undefined);
       expect(sessionService.addSingerToSession).toHaveBeenCalledWith(1, 1);
       expect(singer).toEqual(mockSinger1);
       expect(useSessionStore.getState().singers).toContainEqual(mockSinger1);
@@ -255,7 +281,9 @@ describe("sessionStore - Singer CRUD", () => {
       expect(sessionService.createSinger).toHaveBeenCalledWith(
         "Bob",
         expect.not.stringMatching(/#ff0000/i),
-        false
+        false,
+        undefined,
+        undefined
       );
     });
 
@@ -266,7 +294,7 @@ describe("sessionStore - Singer CRUD", () => {
 
       await useSessionStore.getState().createSinger("Charlie", "#0000ff", true);
 
-      expect(sessionService.createSinger).toHaveBeenCalledWith("Charlie", "#0000ff", true);
+      expect(sessionService.createSinger).toHaveBeenCalledWith("Charlie", "#0000ff", true, undefined, undefined);
     });
 
     it("should create a singer without adding to session when no session exists", async () => {
@@ -1107,6 +1135,7 @@ describe("sessionStore - Hosted Session Restoration", () => {
       qrCodeUrl: "https://example.com/qr",
       status: "active" as const,
       stats: { pendingRequests: 0, approvedRequests: 5, totalGuests: 3 },
+      guestsMustSignIn: false,
     };
 
     const mockTokens = {
@@ -1290,6 +1319,25 @@ describe("sessionStore - Hosted Session Restoration", () => {
       // Should verify with backend and restore
       expect(hostedSessionService.getSession).toHaveBeenCalledWith("valid-access-token", "session-123");
       expect(useSessionStore.getState().hostedSession).toEqual(mockHostedSession);
+    });
+
+    it("should restore the 'Guests must sign in' setting the website reports", async () => {
+      useSessionStore.setState({
+        session: {
+          ...mockSession,
+          hosted_session_id: "session-123",
+          hosted_by_user_id: "user-1",
+          hosted_session_status: "active",
+        },
+        hostedSession: null,
+      });
+      vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+      vi.mocked(getPersistedSessionId).mockResolvedValue("session-123");
+      vi.mocked(hostedSessionService.getSession).mockResolvedValue({ ...mockHostedSession, guestsMustSignIn: true });
+
+      await useSessionStore.getState().restoreHostedSession();
+
+      expect(useSessionStore.getState().hostedSession?.guestsMustSignIn).toBe(true);
     });
 
     it("should start polling when same user restores active session (RESTORE-004)", async () => {
@@ -2529,6 +2577,7 @@ describe("sessionStore - Host Session", () => {
       qrCodeUrl: "https://example.com/qr",
       status: "active" as const,
       stats: { pendingRequests: 0, approvedRequests: 0, totalGuests: 0 },
+      guestsMustSignIn: false,
     };
 
     it("should do nothing if no hosted session exists", async () => {
@@ -2837,6 +2886,9 @@ describe("sessionStore - Host Session", () => {
         hostedSession: null,
         showHostModal: false,
       } as Parameters<typeof useSessionStore.setState>[0]);
+      // Existing tests in this describe assert the manual approval flow.
+      // Auto-accept is on by default in production, so lock it off here.
+      setAutoAccept(false);
     });
 
     it("should do nothing if no hosted session exists", async () => {
@@ -3267,6 +3319,315 @@ describe("sessionStore - Host Session", () => {
       // Verify modal opens
       expect(useSessionStore.getState().showRequestsModal).toBe(true);
     });
+
+    describe("auto-accept guest requests (#231)", () => {
+      const mockSongRequest = {
+        id: "req-1",
+        hosted_session_id: "session-123",
+        user_id: "user-A",
+        guest_name: "Alice",
+        youtube_id: "yt-abc",
+        title: "Don't Stop Believin'",
+        artist: "Journey",
+        duration: 251,
+        thumbnail_url: null,
+        status: "pending" as const,
+        requested_at: "2026-05-16T10:00:00Z",
+      };
+
+      beforeEach(() => {
+        setAutoAccept(false);
+        vi.mocked(notify).mockClear();
+        vi.mocked(hostedSessionService.getRequests).mockReset();
+        vi.mocked(hostedSessionService.approveRequest).mockReset();
+        vi.mocked(useQueueStore.getState).mockReturnValue(createMockQueueState());
+      });
+
+      it("shows manual notification when auto-accept is off (default)", async () => {
+        setAutoAccept(false);
+        useSessionStore.setState({
+          hostedSession: mockRefreshHostedSession,
+          previousPendingCount: 0,
+          _isRefreshingHostedSession: false,
+        } as Parameters<typeof useSessionStore.setState>[0]);
+        vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+        vi.mocked(hostedSessionService.getSession).mockResolvedValue({
+          ...mockRefreshHostedSession,
+          stats: { pendingRequests: 2, approvedRequests: 0, totalGuests: 1 },
+        });
+
+        await useSessionStore.getState().refreshHostedSession();
+
+        expect(notify).toHaveBeenCalledWith(
+          "info",
+          "2 new song requests",
+          expect.objectContaining({ label: "View" }),
+        );
+        expect(hostedSessionService.getRequests).not.toHaveBeenCalled();
+      });
+
+      it("invokes autoAcceptNewRequests instead of notifying when setting is on", async () => {
+        setAutoAccept(true);
+        useSessionStore.setState({
+          hostedSession: mockRefreshHostedSession,
+          previousPendingCount: 0,
+          _isRefreshingHostedSession: false,
+        } as Parameters<typeof useSessionStore.setState>[0]);
+        vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+        vi.mocked(hostedSessionService.getSession).mockResolvedValue({
+          ...mockRefreshHostedSession,
+          stats: { pendingRequests: 1, approvedRequests: 0, totalGuests: 1 },
+        });
+        vi.mocked(hostedSessionService.getRequests).mockResolvedValue([]);
+
+        const spy = vi
+          .spyOn(useSessionStore.getState(), "autoAcceptNewRequests")
+          .mockResolvedValue(undefined);
+
+        try {
+          await useSessionStore.getState().refreshHostedSession();
+
+          expect(spy).toHaveBeenCalled();
+          expect(notify).not.toHaveBeenCalledWith(
+            "info",
+            expect.stringContaining("new song request"),
+            expect.anything(),
+          );
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it("autoAcceptNewRequests adds each pending request to queue and emits passive toast", async () => {
+        setAutoAccept(true);
+        useSessionStore.setState({
+          hostedSession: mockRefreshHostedSession,
+          singers: [],
+          pendingRequests: [],
+        } as Parameters<typeof useSessionStore.setState>[0]);
+        vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+        vi.mocked(hostedSessionService.getRequests).mockResolvedValue([mockSongRequest]);
+        vi.mocked(useQueueStore.getState).mockReturnValue(
+          createMockQueueState({ queue: [], history: [] }),
+        );
+        vi.mocked(useQueueStore.getState().addToQueue).mockResolvedValue({
+          id: "q-1",
+          videoId: "yt-abc",
+          title: "Don't Stop Believin'",
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any);
+        vi.mocked(sessionService.createSinger).mockResolvedValue(mockSinger1);
+        vi.mocked(sessionService.addSingerToSession).mockResolvedValue(undefined);
+        vi.mocked(sessionService.assignSingerToQueueItem).mockResolvedValue(undefined);
+        vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
+
+        await useSessionStore.getState().autoAcceptNewRequests();
+
+        expect(useQueueStore.getState().addToQueue).toHaveBeenCalled();
+        expect(notify).toHaveBeenCalledWith(
+          "info",
+          "Alice added Don't Stop Believin' to the queue",
+        );
+        // Pending list cleared optimistically
+        expect(useSessionStore.getState().pendingRequests).toEqual([]);
+      });
+
+      it("autoAcceptNewRequests is a no-op when there are no pending requests", async () => {
+        setAutoAccept(true);
+        useSessionStore.setState({
+          hostedSession: mockRefreshHostedSession,
+        } as Parameters<typeof useSessionStore.setState>[0]);
+        vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+        vi.mocked(hostedSessionService.getRequests).mockResolvedValue([]);
+
+        await useSessionStore.getState().autoAcceptNewRequests();
+
+        expect(notify).not.toHaveBeenCalled();
+        expect(useQueueStore.getState().addToQueue).not.toHaveBeenCalled();
+      });
+
+      it("skips a request that has no youtube_id (does not toast, does not call approveRequest)", async () => {
+        setAutoAccept(true);
+        const missingYt = { ...mockSongRequest, id: "req-noyt", youtube_id: null };
+        const valid = { ...mockSongRequest, id: "req-ok" };
+        useSessionStore.setState({
+          hostedSession: mockRefreshHostedSession,
+          singers: [],
+          pendingRequests: [],
+        } as Parameters<typeof useSessionStore.setState>[0]);
+        vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+        vi.mocked(hostedSessionService.getRequests).mockResolvedValue([missingYt, valid]);
+        vi.mocked(useQueueStore.getState).mockReturnValue(createMockQueueState());
+        vi.mocked(useQueueStore.getState().addToQueue).mockResolvedValue(
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          { id: "q-1", videoId: "yt-abc", title: "ok" } as any,
+        );
+        vi.mocked(sessionService.createSinger).mockResolvedValue(mockSinger1);
+        vi.mocked(sessionService.assignSingerToQueueItem).mockResolvedValue(undefined);
+        vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
+
+        await useSessionStore.getState().autoAcceptNewRequests();
+
+        // addToQueue invoked only for the valid request
+        expect(useQueueStore.getState().addToQueue).toHaveBeenCalledTimes(1);
+        // Exactly one toast (for the valid request)
+        const infoToasts = vi.mocked(notify).mock.calls.filter(
+          (c) => c[0] === "info" && typeof c[1] === "string" && c[1].includes("added"),
+        );
+        expect(infoToasts).toHaveLength(1);
+      });
+
+      it("continues processing remaining requests after one fails mid-iteration", async () => {
+        setAutoAccept(true);
+        const first = { ...mockSongRequest, id: "req-a", title: "First" };
+        const second = { ...mockSongRequest, id: "req-b", title: "Second" };
+        useSessionStore.setState({
+          hostedSession: mockRefreshHostedSession,
+          singers: [],
+          pendingRequests: [],
+        } as Parameters<typeof useSessionStore.setState>[0]);
+        vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+        vi.mocked(hostedSessionService.getRequests).mockResolvedValue([first, second]);
+        vi.mocked(useQueueStore.getState).mockReturnValue(createMockQueueState());
+        vi.mocked(useQueueStore.getState().addToQueue)
+          .mockRejectedValueOnce(new Error("transient queue write"))
+          .mockResolvedValueOnce(
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            { id: "q-2", videoId: "yt-abc", title: "Second" } as any,
+          );
+        vi.mocked(sessionService.createSinger).mockResolvedValue(mockSinger1);
+        vi.mocked(sessionService.assignSingerToQueueItem).mockResolvedValue(undefined);
+        vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
+
+        await useSessionStore.getState().autoAcceptNewRequests();
+
+        // Both requests attempted; second succeeded
+        expect(useQueueStore.getState().addToQueue).toHaveBeenCalledTimes(2);
+        const infoToasts = vi.mocked(notify).mock.calls.filter(
+          (c) => c[0] === "info" && typeof c[1] === "string" && c[1].includes("Second"),
+        );
+        expect(infoToasts).toHaveLength(1);
+      });
+
+      it("emits one passive toast per request when multiple arrive in one batch", async () => {
+        setAutoAccept(true);
+        const reqs = [
+          { ...mockSongRequest, id: "r1", title: "S1" },
+          { ...mockSongRequest, id: "r2", title: "S2" },
+          { ...mockSongRequest, id: "r3", title: "S3" },
+        ];
+        useSessionStore.setState({
+          hostedSession: mockRefreshHostedSession,
+          singers: [],
+          pendingRequests: [],
+        } as Parameters<typeof useSessionStore.setState>[0]);
+        vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+        vi.mocked(hostedSessionService.getRequests).mockResolvedValue(reqs);
+        vi.mocked(useQueueStore.getState).mockReturnValue(createMockQueueState());
+        vi.mocked(useQueueStore.getState().addToQueue).mockResolvedValue(
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          { id: "q", videoId: "yt-abc", title: "x" } as any,
+        );
+        vi.mocked(sessionService.createSinger).mockResolvedValue(mockSinger1);
+        vi.mocked(sessionService.assignSingerToQueueItem).mockResolvedValue(undefined);
+        vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
+
+        await useSessionStore.getState().autoAcceptNewRequests();
+
+        const songToasts = vi.mocked(notify).mock.calls.filter(
+          (c) => c[0] === "info" && typeof c[1] === "string" && /added S\d to the queue/.test(c[1]),
+        );
+        expect(songToasts).toHaveLength(3);
+        // No View-action toast in the auto-accept path
+        for (const call of songToasts) {
+          expect(call[2]).toBeUndefined();
+        }
+      });
+
+      it("does not revert optimistic state when server approveRequest fails", async () => {
+        setAutoAccept(true);
+        useSessionStore.setState({
+          hostedSession: mockRefreshHostedSession,
+          singers: [],
+          pendingRequests: [],
+        } as Parameters<typeof useSessionStore.setState>[0]);
+        vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+        vi.mocked(hostedSessionService.getRequests).mockResolvedValue([mockSongRequest]);
+        vi.mocked(useQueueStore.getState).mockReturnValue(createMockQueueState());
+        vi.mocked(useQueueStore.getState().addToQueue).mockResolvedValue(
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          { id: "q", videoId: "yt-abc", title: "x" } as any,
+        );
+        vi.mocked(sessionService.createSinger).mockResolvedValue(mockSinger1);
+        vi.mocked(sessionService.assignSingerToQueueItem).mockResolvedValue(undefined);
+        // Server rejection: should not surface as error toast, optimistic state preserved
+        vi.mocked(hostedSessionService.approveRequest).mockRejectedValue(new Error("500"));
+        // refreshHostedSession reconciliation: keep stable
+        vi.mocked(hostedSessionService.getSession).mockResolvedValue({
+          ...mockRefreshHostedSession,
+          stats: { pendingRequests: 0, approvedRequests: 1, totalGuests: 1 },
+        });
+
+        await useSessionStore.getState().autoAcceptNewRequests();
+        // Let pending microtasks (server sync + reconcile) flush
+        await new Promise((r) => setTimeout(r, 0));
+
+        // Pending list still empty, no error toast fired
+        expect(useSessionStore.getState().pendingRequests).toEqual([]);
+        const errorToasts = vi.mocked(notify).mock.calls.filter((c) => c[0] === "error");
+        expect(errorToasts).toHaveLength(0);
+      });
+
+      it("toggling setting between polls changes routing on next poll", async () => {
+        // First poll: auto-accept OFF
+        setAutoAccept(false);
+        useSessionStore.setState({
+          hostedSession: mockRefreshHostedSession,
+          previousPendingCount: 0,
+          _isRefreshingHostedSession: false,
+        } as Parameters<typeof useSessionStore.setState>[0]);
+        vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+        vi.mocked(hostedSessionService.getSession).mockResolvedValue({
+          ...mockRefreshHostedSession,
+          stats: { pendingRequests: 1, approvedRequests: 0, totalGuests: 1 },
+        });
+
+        await useSessionStore.getState().refreshHostedSession();
+        expect(notify).toHaveBeenCalledWith(
+          "info",
+          "1 new song request",
+          expect.objectContaining({ label: "View" }),
+        );
+
+        // Flip setting and run another poll where count grows again
+        setAutoAccept(true);
+        vi.mocked(notify).mockClear();
+        useSessionStore.setState({
+          previousPendingCount: 1,
+          _isRefreshingHostedSession: false,
+        } as Parameters<typeof useSessionStore.setState>[0]);
+        vi.mocked(hostedSessionService.getSession).mockResolvedValue({
+          ...mockRefreshHostedSession,
+          stats: { pendingRequests: 3, approvedRequests: 0, totalGuests: 1 },
+        });
+        const spy = vi
+          .spyOn(useSessionStore.getState(), "autoAcceptNewRequests")
+          .mockResolvedValue(undefined);
+
+        try {
+          await useSessionStore.getState().refreshHostedSession();
+
+          expect(spy).toHaveBeenCalled();
+          expect(notify).not.toHaveBeenCalledWith(
+            "info",
+            expect.stringContaining("new song request"),
+            expect.anything(),
+          );
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    });
   });
 
   describe("closeHostedByOtherUserDialog", () => {
@@ -3304,6 +3665,7 @@ describe("sessionStore - Host Session", () => {
       qrCodeUrl: "https://api.homekaraoke.app/qr?url=https://app.homekaraoke.app/join/ABC123",
       status: "active" as const,
       stats: { pendingRequests: 0, approvedRequests: 0, totalGuests: 2 },
+      guestsMustSignIn: false,
     };
 
     const mockTokens = {
@@ -3657,6 +4019,7 @@ describe("sessionStore - Song Request Actions", () => {
     qrCodeUrl: "https://api.homekaraoke.app/qr?url=https://app.homekaraoke.app/join/ABC123",
     status: "active" as const,
     stats: { pendingRequests: 2, approvedRequests: 0, totalGuests: 1 },
+    guestsMustSignIn: false,
   };
 
   const mockPendingRequests = [
@@ -3665,6 +4028,7 @@ describe("sessionStore - Song Request Actions", () => {
       title: "Bohemian Rhapsody",
       status: "pending" as const,
       guest_name: "Alice",
+      user_id: "guest-alice-123",
       requested_at: "2025-01-01T12:00:00Z",
       youtube_id: "fJ9rUzIMcZQ",
       artist: "Queen",
@@ -3676,6 +4040,7 @@ describe("sessionStore - Song Request Actions", () => {
       title: "Don't Stop Me Now",
       status: "pending" as const,
       guest_name: "Bob",
+      user_id: "guest-bob-456",
       requested_at: "2025-01-01T12:05:00Z",
       youtube_id: "HgzGwKwLmgM",
       artist: "Queen",
@@ -3700,14 +4065,30 @@ describe("sessionStore - Song Request Actions", () => {
       showRequestsModal: false,
       isLoadingRequests: false,
       processingRequestIds: new Set(),
+      singers: [], // Start with no singers - they will be created on demand
     });
 
-    // Default mock for queue store
-    vi.mocked(useQueueStore.getState).mockReturnValue(createMockQueueState());
+    // Default mock for queue store with addToQueue returning a queue item with id
+    const mockQueueState = createMockQueueState();
+    mockQueueState.addToQueue = vi.fn().mockImplementation((video) => Promise.resolve({ id: `queue-${video.id}` }));
+    vi.mocked(useQueueStore.getState).mockReturnValue(mockQueueState);
+
+    // Mock singer-related services for auto singer assignment
+    vi.mocked(sessionService.findSingerByOnlineId).mockResolvedValue(null); // No existing singer by default
+    vi.mocked(sessionService.createSinger).mockImplementation(async (name) => ({
+      id: Math.floor(Math.random() * 1000) + 100,
+      name,
+      color: "#EF4444",
+      is_persistent: false,
+      unique_name: null,
+      online_id: null,
+    }));
+    vi.mocked(sessionService.addSingerToSession).mockResolvedValue();
+    vi.mocked(sessionService.assignSingerToQueueItem).mockResolvedValue();
   });
 
   describe("approveRequest", () => {
-    it("should approve a request and remove it from pendingRequests", async () => {
+    it("should add song to queue, assign singer, and remove from pendingRequests", async () => {
       vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
       vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
       vi.mocked(hostedSessionService.getSession).mockResolvedValue({
@@ -3717,20 +4098,26 @@ describe("sessionStore - Song Request Actions", () => {
 
       await useSessionStore.getState().approveRequest("request-1");
 
-      // Verify approveRequest was called with correct parameters
-      expect(hostedSessionService.approveRequest).toHaveBeenCalledWith(
-        "test-access-token",
-        "hosted-session-123",
-        "request-1"
-      );
-
-      // Verify request was removed from pendingRequests
+      // Verify request was removed from pendingRequests immediately
       const { pendingRequests } = useSessionStore.getState();
       expect(pendingRequests).toHaveLength(1);
       expect(pendingRequests[0].id).toBe("request-2");
 
-      // Verify refreshHostedSession was called
-      expect(hostedSessionService.getSession).toHaveBeenCalled();
+      // Verify song was added to queue
+      expect(useQueueStore.getState().addToQueue).toHaveBeenCalled();
+
+      // Verify singer was created and assigned
+      expect(sessionService.createSinger).toHaveBeenCalled();
+      expect(sessionService.assignSingerToQueueItem).toHaveBeenCalled();
+
+      // Server notification happens in background - wait for it
+      await vi.waitFor(() => {
+        expect(hostedSessionService.approveRequest).toHaveBeenCalledWith(
+          "test-access-token",
+          "hosted-session-123",
+          "request-1"
+        );
+      });
     });
 
     it("should throw error when no hosted session", async () => {
@@ -3743,31 +4130,36 @@ describe("sessionStore - Song Request Actions", () => {
       expect(hostedSessionService.approveRequest).not.toHaveBeenCalled();
     });
 
-    it("should throw error when not authenticated", async () => {
+    it("should still add to queue even if not authenticated (server notification skipped)", async () => {
       vi.mocked(authService.getTokens).mockResolvedValue(null);
 
-      await expect(useSessionStore.getState().approveRequest("request-1")).rejects.toThrow(
-        "Not authenticated"
-      );
+      // Should succeed locally even without auth
+      await useSessionStore.getState().approveRequest("request-1");
 
+      // Verify song was added to queue
+      expect(useQueueStore.getState().addToQueue).toHaveBeenCalled();
+
+      // Server notification should not happen (no auth)
+      // Give async code time to run
+      await new Promise((resolve) => setTimeout(resolve, 10));
       expect(hostedSessionService.approveRequest).not.toHaveBeenCalled();
     });
 
-    it("should notify and re-throw on API error", async () => {
+    it("should still succeed locally when API error occurs (non-blocking)", async () => {
       vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
       vi.mocked(hostedSessionService.approveRequest).mockRejectedValue(
         new Error("Network error")
       );
 
-      await expect(useSessionStore.getState().approveRequest("request-1")).rejects.toThrow(
-        "Network error"
-      );
+      // Should succeed locally
+      await useSessionStore.getState().approveRequest("request-1");
 
-      expect(notify).toHaveBeenCalledWith("error", "Failed to approve request");
-
-      // Verify pendingRequests was not modified on error
+      // Verify request was removed from pendingRequests
       const { pendingRequests } = useSessionStore.getState();
-      expect(pendingRequests).toHaveLength(2);
+      expect(pendingRequests).toHaveLength(1);
+
+      // Verify song was added to queue despite API error
+      expect(useQueueStore.getState().addToQueue).toHaveBeenCalled();
     });
 
     it("should handle approving the last pending request", async () => {
@@ -3789,21 +4181,21 @@ describe("sessionStore - Song Request Actions", () => {
       expect(pendingRequests).toHaveLength(0);
     });
 
-    it("should add requestId to processingRequestIds at start and remove in finally", async () => {
+    it("should add requestId to processingRequestIds at start and remove after local operations", async () => {
       vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
-
-      // Create a deferred promise to control when the API call resolves
-      let resolveApprove: (() => void) | null = null;
-      vi.mocked(hostedSessionService.approveRequest).mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            resolveApprove = () => resolve(undefined);
-          })
-      );
+      vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
       vi.mocked(hostedSessionService.getSession).mockResolvedValue({
         ...mockHostedSession,
         stats: { pendingRequests: 1, approvedRequests: 1, totalGuests: 1 },
       });
+
+      // Slow down queue operation to observe processing state
+      let resolveAddToQueue: ((value: { id: string }) => void) | null = null;
+      const mockQueueState = createMockQueueState();
+      mockQueueState.addToQueue = vi.fn().mockImplementation(
+        (video) => new Promise((resolve) => { resolveAddToQueue = () => resolve({ id: `queue-${video.id}` }); })
+      );
+      vi.mocked(useQueueStore.getState).mockReturnValue(mockQueueState);
 
       // Start the approval but don't await
       const approvePromise = useSessionStore.getState().approveRequest("request-1");
@@ -3811,24 +4203,22 @@ describe("sessionStore - Song Request Actions", () => {
       // Wait a tick for the state to update
       await new Promise((resolve) => setTimeout(resolve, 0));
 
-      // Verify requestId is in processingRequestIds
+      // Verify requestId is in processingRequestIds during local operation
       const { processingRequestIds: processingDuring } = useSessionStore.getState();
       expect(processingDuring.has("request-1")).toBe(true);
 
-      // Resolve the API call
-      resolveApprove!();
+      // Complete the queue operation
+      resolveAddToQueue!({ id: "queue-test" });
       await approvePromise;
 
-      // Verify requestId is removed from processingRequestIds
+      // Verify requestId is removed from processingRequestIds after local operations
       const { processingRequestIds: processingAfter } = useSessionStore.getState();
       expect(processingAfter.has("request-1")).toBe(false);
     });
 
-    it("should remove requestId from processingRequestIds even on error", async () => {
-      vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
-      vi.mocked(hostedSessionService.approveRequest).mockRejectedValue(
-        new Error("Network error")
-      );
+    it("should remove requestId from processingRequestIds even on local error", async () => {
+      // Simulate local operation failure (e.g., singer creation fails)
+      vi.mocked(sessionService.createSinger).mockRejectedValue(new Error("Local error"));
 
       await expect(useSessionStore.getState().approveRequest("request-1")).rejects.toThrow();
 
@@ -3839,19 +4229,19 @@ describe("sessionStore - Song Request Actions", () => {
 
     it("should prevent duplicate clicks while request is processing", async () => {
       vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
-
-      // Create a deferred promise to control when the API call resolves
-      let resolveApprove: (() => void) | null = null;
-      vi.mocked(hostedSessionService.approveRequest).mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            resolveApprove = () => resolve(undefined);
-          })
-      );
+      vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
       vi.mocked(hostedSessionService.getSession).mockResolvedValue({
         ...mockHostedSession,
         stats: { pendingRequests: 1, approvedRequests: 1, totalGuests: 1 },
       });
+
+      // Slow down queue operation to simulate processing time
+      let resolveAddToQueue: ((value: { id: string }) => void) | null = null;
+      const mockQueueState = createMockQueueState();
+      mockQueueState.addToQueue = vi.fn().mockImplementation(
+        (video) => new Promise((resolve) => { resolveAddToQueue = () => resolve({ id: `queue-${video.id}` }); })
+      );
+      vi.mocked(useQueueStore.getState).mockReturnValue(mockQueueState);
 
       // Start first approval
       const firstApprove = useSessionStore.getState().approveRequest("request-1");
@@ -3862,57 +4252,58 @@ describe("sessionStore - Song Request Actions", () => {
       // Try to approve the same request again - should return early
       const secondApprove = useSessionStore.getState().approveRequest("request-1");
 
-      // Resolve the API call
-      resolveApprove!();
+      // Complete the queue operation
+      resolveAddToQueue!({ id: "queue-test" });
       await firstApprove;
       await secondApprove;
 
-      // Verify approveRequest was only called once
-      expect(hostedSessionService.approveRequest).toHaveBeenCalledTimes(1);
+      // Verify addToQueue was only called once (second request returned early)
+      expect(mockQueueState.addToQueue).toHaveBeenCalledTimes(1);
     });
 
-    it("should use current pendingRequests state after refresh (race condition fix)", async () => {
-      // This test verifies the fix for the race condition where pendingRequests
-      // could change during the refresh call. The fix ensures we use get().pendingRequests
-      // after refresh instead of a captured stale value.
+    it("should preserve new requests that arrive during approval", async () => {
+      // This test verifies that new requests arriving during approval are preserved
       vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
       vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
+      vi.mocked(hostedSessionService.getSession).mockResolvedValue({
+        ...mockHostedSession,
+        stats: { pendingRequests: 2, approvedRequests: 1, totalGuests: 1 },
+      });
 
-      // During refresh, simulate a new request being added to pendingRequests
+      // Add a new request during local operation
       const newRequest = {
         id: "request-3",
-        title: "New Song During Refresh",
+        title: "New Song During Approval",
         status: "pending" as const,
         guest_name: "Guest 3",
+        user_id: "guest-3-789",
         requested_at: new Date().toISOString(),
       };
 
-      vi.mocked(hostedSessionService.getSession).mockImplementation(async () => {
-        // Simulate new request arriving during refresh
+      // Slow down queue operation and add new request during it
+      const mockQueueState = createMockQueueState();
+      mockQueueState.addToQueue = vi.fn().mockImplementation(async (video) => {
+        // Simulate new request arriving during local processing
         useSessionStore.setState({
           pendingRequests: [...useSessionStore.getState().pendingRequests, newRequest],
         });
-        return {
-          ...mockHostedSession,
-          stats: { pendingRequests: 2, approvedRequests: 1, totalGuests: 1 },
-        };
+        return { id: `queue-${video.id}` };
       });
+      vi.mocked(useQueueStore.getState).mockReturnValue(mockQueueState);
 
       await useSessionStore.getState().approveRequest("request-1");
 
       // After approving request-1, we should still have request-2 AND the new request-3
-      // that was added during refresh. If we used the stale captured value,
-      // request-3 would be lost.
       const { pendingRequests } = useSessionStore.getState();
       expect(pendingRequests).toHaveLength(2);
       expect(pendingRequests.map(r => r.id)).toEqual(["request-2", "request-3"]);
     });
 
-    it("should refresh the queue after approving a request so approved song appears", async () => {
-      const mockLoadPersistedState = vi.fn().mockResolvedValue(undefined);
-      vi.mocked(useQueueStore.getState).mockReturnValue(
-        createMockQueueState({ loadPersistedState: mockLoadPersistedState })
-      );
+    it("should add approved song to queue and assign singer", async () => {
+      const mockAddToQueue = vi.fn().mockImplementation((video) => Promise.resolve({ id: `queue-${video.id}` }));
+      const mockQueueState = createMockQueueState();
+      mockQueueState.addToQueue = mockAddToQueue;
+      vi.mocked(useQueueStore.getState).mockReturnValue(mockQueueState);
 
       vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
       vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
@@ -3923,8 +4314,15 @@ describe("sessionStore - Song Request Actions", () => {
 
       await useSessionStore.getState().approveRequest("request-1");
 
-      // Verify loadPersistedState was called to refresh the queue
-      expect(mockLoadPersistedState).toHaveBeenCalled();
+      // Verify addToQueue was called with the video from the request
+      expect(mockAddToQueue).toHaveBeenCalledWith(expect.objectContaining({
+        id: "fJ9rUzIMcZQ",
+        title: "Bohemian Rhapsody",
+        source: "youtube",
+      }));
+      // Verify singer was created and assigned
+      expect(sessionService.createSinger).toHaveBeenCalled();
+      expect(sessionService.assignSingerToQueueItem).toHaveBeenCalled();
     });
   });
 
@@ -4106,6 +4504,7 @@ describe("sessionStore - Song Request Actions", () => {
         title: "New Song During Refresh",
         status: "pending" as const,
         guest_name: "Guest 3",
+        user_id: "guest-3-789",
         requested_at: new Date().toISOString(),
       };
 
@@ -4132,7 +4531,7 @@ describe("sessionStore - Song Request Actions", () => {
   });
 
   describe("approveAllRequests", () => {
-    it("should approve all pending requests when no guestName filter", async () => {
+    it("should add all songs to queue and remove from pendingRequests", async () => {
       vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
       vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
       vi.mocked(hostedSessionService.getSession).mockResolvedValue({
@@ -4142,25 +4541,21 @@ describe("sessionStore - Song Request Actions", () => {
 
       await useSessionStore.getState().approveAllRequests();
 
-      // Verify approveRequest was called individually for each request
-      expect(hostedSessionService.approveRequest).toHaveBeenCalledTimes(2);
-      expect(hostedSessionService.approveRequest).toHaveBeenCalledWith(
-        "test-access-token",
-        "hosted-session-123",
-        "request-1"
-      );
-      expect(hostedSessionService.approveRequest).toHaveBeenCalledWith(
-        "test-access-token",
-        "hosted-session-123",
-        "request-2"
-      );
+      // Verify songs were added to queue
+      expect(useQueueStore.getState().addToQueue).toHaveBeenCalledTimes(2);
+
+      // Verify singers were created and assigned
+      expect(sessionService.createSinger).toHaveBeenCalledTimes(2);
+      expect(sessionService.assignSingerToQueueItem).toHaveBeenCalledTimes(2);
 
       // Verify all requests were removed from pendingRequests
       const { pendingRequests } = useSessionStore.getState();
       expect(pendingRequests).toHaveLength(0);
 
-      // Verify refreshHostedSession was called
-      expect(hostedSessionService.getSession).toHaveBeenCalled();
+      // Server notification happens in background - wait for it
+      await vi.waitFor(() => {
+        expect(hostedSessionService.approveRequest).toHaveBeenCalledTimes(2);
+      });
     });
 
     it("should only approve requests from specified guest when guestName provided", async () => {
@@ -4170,6 +4565,7 @@ describe("sessionStore - Song Request Actions", () => {
         title: "We Are The Champions",
         status: "pending" as const,
         guest_name: "Alice",
+        user_id: "guest-alice-123",
         requested_at: "2025-01-01T12:10:00Z",
         youtube_id: "04854XqcfCY",
         artist: "Queen",
@@ -4189,24 +4585,19 @@ describe("sessionStore - Song Request Actions", () => {
 
       await useSessionStore.getState().approveAllRequests("Alice");
 
-      // Verify approveRequest was called only for Alice's requests
-      expect(hostedSessionService.approveRequest).toHaveBeenCalledTimes(2);
-      expect(hostedSessionService.approveRequest).toHaveBeenCalledWith(
-        "test-access-token",
-        "hosted-session-123",
-        "request-1"
-      );
-      expect(hostedSessionService.approveRequest).toHaveBeenCalledWith(
-        "test-access-token",
-        "hosted-session-123",
-        "request-3"
-      );
+      // Verify songs were added to queue for Alice's requests only
+      expect(useQueueStore.getState().addToQueue).toHaveBeenCalledTimes(2);
 
       // Verify only Alice's requests were removed; Bob's remains
       const { pendingRequests } = useSessionStore.getState();
       expect(pendingRequests).toHaveLength(1);
       expect(pendingRequests[0].id).toBe("request-2");
       expect(pendingRequests[0].guest_name).toBe("Bob");
+
+      // Server notification happens in background - wait for it
+      await vi.waitFor(() => {
+        expect(hostedSessionService.approveRequest).toHaveBeenCalledTimes(2);
+      });
     });
 
     it("should do nothing when no requests match the guestName filter", async () => {
@@ -4242,17 +4633,25 @@ describe("sessionStore - Song Request Actions", () => {
       expect(hostedSessionService.approveRequest).not.toHaveBeenCalled();
     });
 
-    it("should throw error when not authenticated", async () => {
+    it("should still add songs to queue even if not authenticated (server notification skipped)", async () => {
       vi.mocked(authService.getTokens).mockResolvedValue(null);
 
-      await expect(useSessionStore.getState().approveAllRequests()).rejects.toThrow(
-        "Not authenticated"
-      );
+      // Should succeed locally even without auth
+      await useSessionStore.getState().approveAllRequests();
 
+      // Verify songs were added to queue
+      expect(useQueueStore.getState().addToQueue).toHaveBeenCalledTimes(2);
+
+      // Verify all requests were removed from pendingRequests
+      const { pendingRequests } = useSessionStore.getState();
+      expect(pendingRequests).toHaveLength(0);
+
+      // Server notification should not happen (no auth)
+      await new Promise((resolve) => setTimeout(resolve, 10));
       expect(hostedSessionService.approveRequest).not.toHaveBeenCalled();
     });
 
-    it("should throw error and notify when all requests fail", async () => {
+    it("should still succeed locally when API errors occur (non-blocking)", async () => {
       vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
       vi.mocked(hostedSessionService.approveRequest).mockRejectedValue(
         new Error("Network error")
@@ -4262,117 +4661,63 @@ describe("sessionStore - Song Request Actions", () => {
         stats: { pendingRequests: 2, approvedRequests: 0, totalGuests: 1 },
       });
 
-      await expect(useSessionStore.getState().approveAllRequests()).rejects.toThrow(
-        "All 2 requests failed to approve"
-      );
-
-      expect(notify).toHaveBeenCalledWith("error", "Failed to approve requests");
-
-      // Verify pendingRequests was not modified on error
-      const { pendingRequests } = useSessionStore.getState();
-      expect(pendingRequests).toHaveLength(2);
-    });
-
-    it("should handle partial failures with Promise.allSettled", async () => {
-      // Setup: request-1 succeeds, request-2 fails
-      vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
-      vi.mocked(hostedSessionService.approveRequest)
-        .mockResolvedValueOnce(undefined) // request-1 succeeds
-        .mockRejectedValueOnce(new Error("Network error")); // request-2 fails
-      vi.mocked(hostedSessionService.getSession).mockResolvedValue({
-        ...mockHostedSession,
-        stats: { pendingRequests: 1, approvedRequests: 1, totalGuests: 1 },
-      });
-
-      // Should not throw - partial success is allowed
+      // Should succeed locally despite API errors
       await useSessionStore.getState().approveAllRequests();
 
-      // Verify warning notification for partial failure
-      expect(notify).toHaveBeenCalledWith("warning", "Approved 1 requests, 1 failed");
+      // Verify songs were added to queue
+      expect(useQueueStore.getState().addToQueue).toHaveBeenCalledTimes(2);
 
-      // Verify only successful request was removed from pendingRequests
+      // Verify requests were removed from pendingRequests
       const { pendingRequests } = useSessionStore.getState();
-      expect(pendingRequests).toHaveLength(1);
-      expect(pendingRequests[0].id).toBe("request-2"); // Failed one remains
+      expect(pendingRequests).toHaveLength(0);
     });
 
-    it("should remove all successfully approved requests even when some fail", async () => {
-      // Add a third request
-      const thirdRequest = {
-        id: "request-3",
-        title: "Another Song",
-        status: "pending" as const,
-        guest_name: "Charlie",
-        requested_at: "2025-01-01T12:15:00Z",
-      };
-      useSessionStore.setState({
-        pendingRequests: [...mockPendingRequests, thirdRequest],
-      });
-
+    it("should preserve new requests that arrive during approval", async () => {
       vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
-      vi.mocked(hostedSessionService.approveRequest)
-        .mockResolvedValueOnce(undefined) // request-1 succeeds
-        .mockRejectedValueOnce(new Error("Error")) // request-2 fails
-        .mockResolvedValueOnce(undefined); // request-3 succeeds
+      vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
       vi.mocked(hostedSessionService.getSession).mockResolvedValue({
         ...mockHostedSession,
         stats: { pendingRequests: 1, approvedRequests: 2, totalGuests: 2 },
       });
 
-      await useSessionStore.getState().approveAllRequests();
-
-      // Verify warning notification
-      expect(notify).toHaveBeenCalledWith("warning", "Approved 2 requests, 1 failed");
-
-      // Verify successful requests were removed, failed one remains
-      const { pendingRequests } = useSessionStore.getState();
-      expect(pendingRequests).toHaveLength(1);
-      expect(pendingRequests[0].id).toBe("request-2");
-    });
-
-    it("should use current pendingRequests state after refresh (race condition fix)", async () => {
-      // This test verifies the fix for the race condition where pendingRequests
-      // could change during the refresh call. The fix ensures we use get().pendingRequests
-      // after refresh instead of a captured stale value.
-      vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
-      vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
-
-      // During refresh, simulate a new request being added to pendingRequests
+      // Simulate new request arriving during local processing
       const newRequest = {
         id: "request-3",
-        title: "New Song During Refresh",
+        title: "New Song During Approval",
         status: "pending" as const,
         guest_name: "Charlie",
+        user_id: "guest-charlie-999",
         requested_at: new Date().toISOString(),
       };
 
-      vi.mocked(hostedSessionService.getSession).mockImplementation(async () => {
-        // Simulate new request arriving during refresh
-        useSessionStore.setState({
-          pendingRequests: [...useSessionStore.getState().pendingRequests, newRequest],
-        });
-        return {
-          ...mockHostedSession,
-          stats: { pendingRequests: 1, approvedRequests: 2, totalGuests: 2 },
-        };
+      const mockQueueState = createMockQueueState();
+      let addCount = 0;
+      mockQueueState.addToQueue = vi.fn().mockImplementation(async (video) => {
+        addCount++;
+        // Simulate new request arriving after first song is added
+        if (addCount === 1) {
+          useSessionStore.setState({
+            pendingRequests: [...useSessionStore.getState().pendingRequests, newRequest],
+          });
+        }
+        return { id: `queue-${video.id}` };
       });
+      vi.mocked(useQueueStore.getState).mockReturnValue(mockQueueState);
 
       // Approve all current requests (request-1 and request-2)
       await useSessionStore.getState().approveAllRequests();
 
       // After approving request-1 and request-2, we should still have request-3
-      // that was added during refresh. If we used the stale captured value,
-      // request-3 would be lost.
       const { pendingRequests } = useSessionStore.getState();
       expect(pendingRequests).toHaveLength(1);
       expect(pendingRequests[0].id).toBe("request-3");
     });
 
-    it("should refresh the queue after approving all requests so approved songs appear", async () => {
-      const mockLoadPersistedState = vi.fn().mockResolvedValue(undefined);
-      vi.mocked(useQueueStore.getState).mockReturnValue(
-        createMockQueueState({ loadPersistedState: mockLoadPersistedState })
-      );
+    it("should add all approved songs to queue and assign singers", async () => {
+      const mockAddToQueue = vi.fn().mockImplementation((video) => Promise.resolve({ id: `queue-${video.id}` }));
+      const mockQueueState = createMockQueueState();
+      mockQueueState.addToQueue = mockAddToQueue;
+      vi.mocked(useQueueStore.getState).mockReturnValue(mockQueueState);
 
       vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
       vi.mocked(hostedSessionService.approveRequest).mockResolvedValue(undefined);
@@ -4383,19 +4728,16 @@ describe("sessionStore - Song Request Actions", () => {
 
       await useSessionStore.getState().approveAllRequests();
 
-      // Verify loadPersistedState was called to refresh the queue
-      expect(mockLoadPersistedState).toHaveBeenCalled();
+      // Verify addToQueue was called for each request with youtube_id
+      expect(mockAddToQueue).toHaveBeenCalledTimes(2);
+      // Verify singers were created and assigned for each song
+      expect(sessionService.createSinger).toHaveBeenCalledTimes(2);
+      expect(sessionService.assignSingerToQueueItem).toHaveBeenCalledTimes(2);
     });
 
-    it("should clear processingRequestIds in finally block even on total failure", async () => {
-      vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
-      vi.mocked(hostedSessionService.approveRequest).mockRejectedValue(
-        new Error("Network error")
-      );
-      vi.mocked(hostedSessionService.getSession).mockResolvedValue({
-        ...mockHostedSession,
-        stats: { pendingRequests: 2, approvedRequests: 0, totalGuests: 1 },
-      });
+    it("should clear processingRequestIds even on local errors", async () => {
+      // Simulate local operation failure
+      vi.mocked(sessionService.createSinger).mockRejectedValue(new Error("Local error"));
 
       // Catch the expected error
       await expect(useSessionStore.getState().approveAllRequests()).rejects.toThrow();
@@ -4438,6 +4780,7 @@ describe("sessionStore - Song Request Actions", () => {
           title: "New Song",
           status: "pending" as const,
           guest_name: "Charlie",
+          user_id: "guest-charlie-999",
           requested_at: "2025-01-01T12:10:00Z",
         },
       ];
@@ -4474,6 +4817,144 @@ describe("sessionStore - Song Request Actions", () => {
       // Verify processingRequestIds is cleared
       const { processingRequestIds } = useSessionStore.getState();
       expect(processingRequestIds.size).toBe(0);
+    });
+  });
+});
+
+describe("sessionStore - Guests must sign in", () => {
+  const hosted = {
+    id: "hosted-1",
+    sessionCode: "HK-ABCD-EFGH",
+    joinUrl: "https://homekaraoke.app/join/HK-ABCD-EFGH",
+    qrCodeUrl: "https://example.com/qr",
+    status: "active" as const,
+    stats: { pendingRequests: 0, approvedRequests: 0, totalGuests: 0 },
+    guestsMustSignIn: false,
+  };
+  const validTokens = {
+    access_token: "valid-access-token",
+    refresh_token: "refresh-token",
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStoreState();
+    useSessionStore.setState({ hostedSession: { ...hosted } });
+    vi.mocked(authService.getTokens).mockResolvedValue(validTokens);
+  });
+
+  it("sends the setting and stores the value the server returned", async () => {
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockResolvedValue(true);
+
+    await useSessionStore.getState().setGuestsMustSignIn(true);
+
+    expect(hostedSessionService.setGuestsMustSignIn).toHaveBeenCalledWith("valid-access-token", "hosted-1", true);
+    expect(useSessionStore.getState().hostedSession?.guestsMustSignIn).toBe(true);
+  });
+
+  it("keeps the old value and rethrows when the server refuses", async () => {
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockRejectedValue(new Error("Failed (400)"));
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toThrow("Failed (400)");
+
+    expect(useSessionStore.getState().hostedSession?.guestsMustSignIn).toBe(false);
+  });
+
+  it("refreshes an expired token first", async () => {
+    vi.mocked(authService.getTokens).mockResolvedValue({ ...validTokens, expires_at: 1 });
+    vi.mocked(authService.refreshTokenIfNeeded).mockResolvedValue({ ...validTokens, access_token: "fresh-token" });
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockResolvedValue(true);
+
+    await useSessionStore.getState().setGuestsMustSignIn(true);
+
+    expect(hostedSessionService.setGuestsMustSignIn).toHaveBeenCalledWith("fresh-token", "hosted-1", true);
+  });
+
+  it("passes an ApiError through unchanged (the dialog reads its status)", async () => {
+    const refused = new ApiError(400, "No valid fields to update");
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockRejectedValue(refused);
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toBe(refused);
+  });
+
+  it("throws ApiError 401 without calling the server when not signed in", async () => {
+    vi.mocked(authService.getTokens).mockResolvedValue(null);
+
+    const promise = useSessionStore.getState().setGuestsMustSignIn(true);
+
+    await expect(promise).rejects.toThrow("Session expired. Please sign in again.");
+    await expect(promise).rejects.toMatchObject({ statusCode: 401 });
+    expect(hostedSessionService.setGuestsMustSignIn).not.toHaveBeenCalled();
+  });
+
+  it("throws ApiError 401 when an expired token cannot be refreshed", async () => {
+    vi.mocked(authService.getTokens).mockResolvedValue({ ...validTokens, expires_at: 1 });
+    vi.mocked(authService.refreshTokenIfNeeded).mockResolvedValue(null);
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toMatchObject({
+      statusCode: 401,
+      message: "Session expired. Please sign in again.",
+    });
+    expect(hostedSessionService.setGuestsMustSignIn).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(false);
+  });
+
+  it("throws when nothing is hosted", async () => {
+    useSessionStore.setState({ hostedSession: null });
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toThrow("No hosted session");
+    expect(hostedSessionService.setGuestsMustSignIn).not.toHaveBeenCalled();
+  });
+
+  it("marks the change as in flight and ignores a second one meanwhile", async () => {
+    let finish: (value: boolean) => void = () => {};
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockReturnValue(
+      new Promise<boolean>((resolve) => (finish = resolve))
+    );
+
+    const first = useSessionStore.getState().setGuestsMustSignIn(true);
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(true);
+    await useSessionStore.getState().setGuestsMustSignIn(false);
+    finish(true);
+    await first;
+
+    expect(hostedSessionService.setGuestsMustSignIn).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(false);
+    expect(useSessionStore.getState().hostedSession?.guestsMustSignIn).toBe(true);
+  });
+
+  it("clears the in-flight mark after a failure", async () => {
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockRejectedValue(new Error("offline"));
+
+    await expect(useSessionStore.getState().setGuestsMustSignIn(true)).rejects.toThrow("offline");
+
+    expect(useSessionStore.getState().isSavingGuestsMustSignIn).toBe(false);
+  });
+
+  it("does not touch a different hosted session that started meanwhile", async () => {
+    vi.mocked(hostedSessionService.setGuestsMustSignIn).mockImplementation(async () => {
+      useSessionStore.setState({ hostedSession: { ...hosted, id: "hosted-2" } });
+      return true;
+    });
+
+    await useSessionStore.getState().setGuestsMustSignIn(true);
+
+    expect(useSessionStore.getState().hostedSession).toMatchObject({ id: "hosted-2", guestsMustSignIn: false });
+  });
+
+  it("keeps the setting when the poll refreshes the stats", async () => {
+    useSessionStore.setState({ hostedSession: { ...hosted, guestsMustSignIn: true } });
+    vi.mocked(hostedSessionService.getSession).mockResolvedValue({
+      ...hosted,
+      stats: { pendingRequests: 0, approvedRequests: 0, totalGuests: 4 },
+    });
+
+    await useSessionStore.getState().refreshHostedSession();
+
+    expect(useSessionStore.getState().hostedSession).toMatchObject({
+      guestsMustSignIn: true,
+      stats: { totalGuests: 4 },
     });
   });
 });

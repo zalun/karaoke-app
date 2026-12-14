@@ -357,6 +357,7 @@ describe("hostedSessionService.getRequests", () => {
         title: "Song Title",
         status: "pending",
         guest_name: "John",
+        user_id: "guest-john-123",
         requested_at: "2024-01-15T10:30:00Z",
         youtube_id: "abc123",
         artist: "Artist Name",
@@ -368,6 +369,7 @@ describe("hostedSessionService.getRequests", () => {
         title: "Another Song",
         status: "pending",
         guest_name: "Jane",
+        user_id: "guest-jane-456",
         requested_at: "2024-01-15T10:31:00Z",
       },
     ];
@@ -385,6 +387,7 @@ describe("hostedSessionService.getRequests", () => {
       title: "Song Title",
       status: "pending",
       guest_name: "John",
+      user_id: "guest-john-123",
       requested_at: "2024-01-15T10:30:00Z",
       youtube_id: "abc123",
       artist: "Artist Name",
@@ -396,6 +399,7 @@ describe("hostedSessionService.getRequests", () => {
       title: "Another Song",
       status: "pending",
       guest_name: "Jane",
+      user_id: "guest-jane-456",
       requested_at: "2024-01-15T10:31:00Z",
       youtube_id: undefined,
       artist: undefined,
@@ -482,7 +486,7 @@ describe("hostedSessionService.approveRequest", () => {
           Authorization: "Bearer token-123",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ action: "approve", requestId: "request-789" }),
+        body: JSON.stringify({ action: "approve", request_id: "request-789" }),
       })
     );
   });
@@ -575,7 +579,7 @@ describe("hostedSessionService.rejectRequest", () => {
           Authorization: "Bearer token-123",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ action: "reject", requestId: "request-789" }),
+        body: JSON.stringify({ action: "reject", request_id: "request-789" }),
       })
     );
   });
@@ -664,7 +668,7 @@ describe("hostedSessionService.approveAllRequests", () => {
           Authorization: "Bearer token-123",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ action: "approve", requestIds: ["request-789"] }),
+        body: JSON.stringify({ action: "approve", request_ids: ["request-789"] }),
       })
     );
   });
@@ -679,7 +683,7 @@ describe("hostedSessionService.approveAllRequests", () => {
     expect(mockFetch).toHaveBeenCalledWith(
       expect.stringContaining("/api/session/session-456/requests"),
       expect.objectContaining({
-        body: JSON.stringify({ action: "approve", requestIds: ["req-1", "req-2", "req-3"] }),
+        body: JSON.stringify({ action: "approve", request_ids: ["req-1", "req-2", "req-3"] }),
       })
     );
   });
@@ -719,5 +723,142 @@ describe("hostedSessionService.approveAllRequests", () => {
     await expect(
       hostedSessionService.approveAllRequests("token", "session", ["req-1"])
     ).rejects.toThrow("Network error: Connection refused");
+  });
+});
+
+describe("hostedSessionService guests must sign in", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function jsonResponse(body: unknown, status = 200) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: () => Promise.resolve(body),
+      text: () => Promise.resolve(JSON.stringify(body)),
+    };
+  }
+
+  const SESSION_BODY = {
+    id: "session-123",
+    session_code: "HK-ABCD-EFGH",
+    status: "active",
+    stats: { pending_requests: 0, approved_requests: 0, total_guests: 2 },
+  };
+
+  describe("getSession", () => {
+    it("reads guests_must_sign_in from the session", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ ...SESSION_BODY, guests_must_sign_in: true }));
+
+      const session = await hostedSessionService.getSession("token-123", "session-123");
+
+      expect(session.guestsMustSignIn).toBe(true);
+    });
+
+    it("reads a missing field as off (website without the setting)", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(SESSION_BODY));
+
+      const session = await hostedSessionService.getSession("token-123", "session-123");
+
+      expect(session.guestsMustSignIn).toBe(false);
+    });
+  });
+
+  describe("createHostedSession", () => {
+    const CREATED = {
+      session_id: "session-123",
+      session_code: "HK-ABCD-EFGH",
+      qr_code_url: "https://qr",
+      join_url: "https://homekaraoke.app/join/HK-ABCD-EFGH",
+      expires_at: "2026-12-03T23:00:00Z",
+    };
+
+    it("starts with the setting as the server reports it", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ ...CREATED, guests_must_sign_in: true }));
+      expect((await hostedSessionService.createHostedSession("token-123")).guestsMustSignIn).toBe(true);
+
+      mockFetch.mockResolvedValueOnce(jsonResponse(CREATED));
+      expect((await hostedSessionService.createHostedSession("token-123")).guestsMustSignIn).toBe(false);
+    });
+
+    it("sends the session name as session_name", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(CREATED));
+      await hostedSessionService.createHostedSession("token-123", "  Friday party  ");
+
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(body).toEqual({ session_name: "Friday party" });
+    });
+
+    it("cuts a session name to the 100 characters the website accepts", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(CREATED));
+      await hostedSessionService.createHostedSession("token-123", "x".repeat(150));
+
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(body.session_name).toHaveLength(100);
+    });
+
+    it("leaves the name out when the session has none", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(CREATED));
+      await hostedSessionService.createHostedSession("token-123", "   ");
+
+      expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({});
+    });
+  });
+
+  describe("setGuestsMustSignIn", () => {
+    it("validates its arguments", async () => {
+      await expect(hostedSessionService.setGuestsMustSignIn("", "session-123", true)).rejects.toThrow(
+        "Access token is required"
+      );
+      await expect(hostedSessionService.setGuestsMustSignIn("token-123", " ", true)).rejects.toThrow(
+        "Session ID is required"
+      );
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])("sends PATCH with guests_must_sign_in=%s and returns the stored value", async (value) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ ...SESSION_BODY, guests_must_sign_in: value }));
+
+      const stored = await hostedSessionService.setGuestsMustSignIn("token-123", "session-123", value);
+
+      expect(stored).toBe(value);
+      expect(mockFetch).toHaveBeenCalledWith("https://homekaraoke.app/api/session/session-123", {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-123",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ guests_must_sign_in: value }),
+      });
+    });
+
+    it("throws when the answer does not include the stored value", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(SESSION_BODY));
+
+      await expect(hostedSessionService.setGuestsMustSignIn("token-123", "session-123", true)).rejects.toThrow(
+        "The website did not confirm the sign-in setting"
+      );
+    });
+
+    it("throws ApiError with the status when the server refuses", async () => {
+      // A website that predates the setting: no valid fields to update
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({ error: "No valid fields to update", code: "INVALID_INPUT" }, 400)
+      );
+
+      const promise = hostedSessionService.setGuestsMustSignIn("token-123", "session-123", true);
+
+      await expect(promise).rejects.toBeInstanceOf(ApiError);
+      await expect(promise).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it("wraps a network failure", async () => {
+      mockFetch.mockRejectedValueOnce(new Error("offline"));
+
+      await expect(hostedSessionService.setGuestsMustSignIn("token-123", "session-123", true)).rejects.toThrow(
+        "Network error: offline"
+      );
+    });
   });
 });

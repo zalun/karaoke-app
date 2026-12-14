@@ -21,7 +21,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { useSettingsStore, useLibraryStore, usePlayerStore, SETTINGS_KEYS, notify } from "../../stores";
+import { useSettingsStore, useLibraryStore, usePlayerStore, SETTINGS_KEYS, notify, updateAction } from "../../stores";
 import { updateService, createLogger, youtubeService } from "../../services";
 import type { SettingsTab } from "../../stores";
 
@@ -474,6 +474,23 @@ function QueueSettings({ getSetting, setSetting }: SettingsSectionProps) {
     <div>
       <h4 className="text-lg font-medium text-white mb-4">Queue & History</h4>
 
+      {/* Hosted Session Section */}
+      <div className="mb-6">
+        <div className="text-sm font-medium text-gray-300 mb-3">Hosted Session</div>
+
+        <SettingRow
+          label="Auto-accept guest requests"
+          description="On by default. Turn off to review each request before it joins the queue."
+        >
+          <ToggleSwitch
+            checked={getSetting(SETTINGS_KEYS.AUTO_ACCEPT_GUEST_REQUESTS) === "true"}
+            onChange={(v) =>
+              handleChange(SETTINGS_KEYS.AUTO_ACCEPT_GUEST_REQUESTS, v ? "true" : "false")
+            }
+          />
+        </SettingRow>
+      </div>
+
       {/* Search History Section */}
       <div className="mb-6">
         <div className="text-sm font-medium text-gray-300 mb-3">Search History</div>
@@ -907,10 +924,7 @@ function AboutSettings({
 
       if (info.update_available) {
         setUpdateStatus(`Update available: ${info.latest_version}`);
-        notify("info", `Update available: ${info.latest_version}`, {
-          label: "Download",
-          url: info.download_url,
-        });
+        notify("info", `Update available: ${info.latest_version}`, updateAction(info));
       } else {
         setUpdateStatus("You're on the latest version");
         notify("success", "You're on the latest version");

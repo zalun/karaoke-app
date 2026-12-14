@@ -1,0 +1,58 @@
+name: Windows Keychain Tests
+
+# Runs the real-keychain chunk tests against Windows Credential Manager, whose
+# per-credential size limit is the reason tokens are stored in chunks (#257).
+# Also compiles and links the Windows-only code paths and the app manifest that
+# build.rs embeds, which no other PR job builds.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src-tauri/**'
+      - '.github/workflows/windows-keychain.yml'
+  workflow_dispatch:
+
+jobs:
+  keychain:
+    timeout-minutes: 45
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # generate_context! embeds ../dist at compile time; the tests do not need the real frontend.
+      - name: Create placeholder frontend
+        shell: bash
+        run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
+
+      # Links the app binary and DLL with the manifest flags from build.rs.
+      - name: Build
+        working-directory: src-tauri
+        run: cargo build
+
+      - name: Unit tests
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      # The ignored tests write to the real Credential Manager. test_store_and_retrieve_tokens
+      # uses the app's own service name, which is safe only on a runner with no session.
+      # cargo test exits 0 when no test matches, so the step checks that all three ran.
+      - name: Credential Manager tests
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          cargo test --lib -- --ignored --exact \
+            keychain::tests::chunked_store_round_trips_shrinks_and_clears \
+            keychain::tests::chunked_read_accepts_a_token_stored_before_chunking \
+            keychain::tests::test_store_and_retrieve_tokens | tee keychain-tests.log
+          grep -q "test result: ok. 3 passed" keychain-tests.log

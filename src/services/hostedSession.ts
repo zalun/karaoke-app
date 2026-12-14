@@ -7,6 +7,9 @@ import { SongRequest, SongRequestStatus } from "../types/songRequest";
 
 const log = createLogger("HostedSessionService");
 
+/** Longest session name the website accepts */
+const MAX_SESSION_NAME_LENGTH = 100;
+
 /**
  * Custom error class for API errors with HTTP status codes.
  * Allows callers to distinguish between different error types (401, 403, 404, etc.)
@@ -127,20 +130,26 @@ export interface HostedSession {
   expiresAt?: string;
   status: HostedSessionStatus;
   stats: SessionStats;
+  /** "Guests must sign in": guests without an account cannot join (karaoke-website#62) */
+  guestsMustSignIn: boolean;
 }
 
+// guests_must_sign_in is optional in session answers: a website that predates the setting
+// omits it, which is read as off
 interface CreateSessionResponse {
   session_id: string;
   session_code: string;
   qr_code_url: string;
   join_url: string;
   expires_at: string;
+  guests_must_sign_in?: boolean;
 }
 
 interface GetSessionResponse {
   id: string;
   session_code: string;
   status: HostedSessionStatus;
+  guests_must_sign_in?: boolean;
   stats: {
     pending_requests: number;
     approved_requests: number;
@@ -153,6 +162,7 @@ interface SongRequestResponse {
   title: string;
   status: "pending" | "approved" | "rejected" | "played";
   guest_name: string;
+  user_id: string;
   requested_at: string;
   youtube_id?: string;
   artist?: string;
@@ -183,7 +193,8 @@ export const hostedSessionService = {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ name: sessionName }),
+        // The website reads `session_name` and rejects names over 100 characters
+        body: JSON.stringify({ session_name: sessionName?.trim().slice(0, MAX_SESSION_NAME_LENGTH) || undefined }),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -212,6 +223,7 @@ export const hostedSessionService = {
         approvedRequests: 0,
         totalGuests: 0,
       },
+      guestsMustSignIn: data.guests_must_sign_in === true,
     };
   },
 
@@ -266,7 +278,58 @@ export const hostedSessionService = {
         approvedRequests: data.stats.approved_requests,
         totalGuests: data.stats.total_guests,
       },
+      guestsMustSignIn: data.guests_must_sign_in === true,
     };
+  },
+
+  /**
+   * Turn "Guests must sign in" on or off for a hosted session (host only).
+   * Returns the value the server stored; throws if the answer does not include it.
+   */
+  async setGuestsMustSignIn(
+    accessToken: string,
+    sessionId: string,
+    guestsMustSignIn: boolean
+  ): Promise<boolean> {
+    if (!accessToken || accessToken.trim() === "") {
+      throw new Error("Access token is required");
+    }
+    if (!sessionId || sessionId.trim() === "") {
+      throw new Error("Session ID is required");
+    }
+
+    log.info(`Setting guests_must_sign_in=${guestsMustSignIn} for session ${sessionId}`);
+
+    let response: Response;
+    try {
+      response = await fetch(`${HOMEKARAOKE_API_URL}/api/session/${sessionId}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ guests_must_sign_in: guestsMustSignIn }),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error(`Network error updating session settings: ${message}`);
+      throw new Error(`Network error: ${message}`);
+    }
+
+    if (!response.ok) {
+      // A website that predates the setting answers 400 (no valid fields to update)
+      const error = await response.text();
+      log.error(`Failed to update session settings (${response.status}): ${error}`);
+      throw new ApiError(response.status, `Failed to update session settings: ${error}`);
+    }
+
+    // Unlike reading a session, a missing value here is not "off": the change was not confirmed
+    const data: { guests_must_sign_in?: unknown } = await response.json();
+    if (typeof data.guests_must_sign_in !== "boolean") {
+      log.error("Session settings answer has no guests_must_sign_in value");
+      throw new Error("The website did not confirm the sign-in setting");
+    }
+    return data.guests_must_sign_in;
   },
 
   /**
@@ -312,7 +375,9 @@ export const hostedSessionService = {
       throw new ApiError(response.status, `Failed to get requests: ${error}`);
     }
 
-    const data: SongRequestResponse[] = await response.json();
+    const json = await response.json();
+    // Handle both array response and wrapped response (e.g., {requests: [...]})
+    const data: SongRequestResponse[] = Array.isArray(json) ? json : (json.requests ?? []);
     log.debug(`Retrieved ${data.length} requests`);
 
     return data.map((item) => ({
@@ -320,6 +385,7 @@ export const hostedSessionService = {
       title: item.title,
       status: item.status,
       guest_name: item.guest_name,
+      user_id: item.user_id,
       requested_at: item.requested_at,
       youtube_id: item.youtube_id,
       artist: item.artist,
@@ -357,7 +423,7 @@ export const hostedSessionService = {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ action: "approve", requestId }),
+        body: JSON.stringify({ action: "approve", request_id: requestId }),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -403,7 +469,7 @@ export const hostedSessionService = {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ action: "reject", requestId }),
+        body: JSON.stringify({ action: "reject", request_id: requestId }),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -449,7 +515,7 @@ export const hostedSessionService = {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ action: "approve", requestIds }),
+        body: JSON.stringify({ action: "approve", request_ids: requestIds }),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

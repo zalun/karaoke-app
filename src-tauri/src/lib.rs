@@ -223,6 +223,29 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default();
 
+    // Windows and Linux open a deep link (the OAuth callback) in a new process. This plugin
+    // hands the URL to the running instance, which holds the pending OAuth state, and fires
+    // its on_open_url handler. It must be the first plugin registered.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            info!("Second instance started; focusing the main window");
+            let Some(window) = app.get_webview_window("main") else {
+                warn!("Main window not found; cannot focus it");
+                return;
+            };
+            for (step, result) in [
+                ("show", window.show()),
+                ("unminimize", window.unminimize()),
+                ("focus", window.set_focus()),
+            ] {
+                if let Err(e) = result {
+                    warn!("Failed to {} the main window: {}", step, e);
+                }
+            }
+        }));
+    }
+
     // Localhost plugin serves app over HTTP on macOS/Linux (fixes YouTube embed)
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
@@ -236,6 +259,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // Configure logging with file + stdout + webview targets
         // File logs capture everything (debug level) for issue reporting
         // Stdout uses info level by default
@@ -286,6 +310,7 @@ pub fn run() {
             // Session & Singer commands
             commands::create_singer,
             commands::get_singers,
+            commands::find_singer_by_online_id,
             commands::delete_singer,
             commands::update_singer,
             commands::get_persistent_singers,
@@ -344,6 +369,8 @@ pub fn run() {
             commands::window_clear_states,
             // Update check command
             commands::update_check,
+            commands::update_install,
+            commands::update_restart,
             // Library commands
             commands::library_add_folder,
             commands::library_remove_folder,
@@ -363,6 +390,7 @@ pub fn run() {
             commands::auth_store_tokens,
             commands::auth_get_tokens,
             commands::auth_clear_tokens,
+            commands::auth_get_login_url,
             commands::auth_open_login,
             commands::auth_get_pending_callback,
         ])
@@ -768,6 +796,21 @@ pub fn run() {
         .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| {
+            // `app.restart()` after an update starts the new binary directly, not through
+            // LaunchServices, so macOS does not make it the active app and its window opens
+            // behind other windows (#272). Focusing the main window activates the app.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Ready = event {
+                match app_handle.get_webview_window("main") {
+                    Some(window) => {
+                        if let Err(e) = window.set_focus() {
+                            warn!("Failed to focus the main window at startup: {}", e);
+                        }
+                    }
+                    None => warn!("Main window not found; cannot focus it at startup"),
+                }
+            }
+
             if let tauri::RunEvent::Exit = event {
                 info!("Application exiting, initiating graceful shutdown");
 

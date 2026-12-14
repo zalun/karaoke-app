@@ -1,6 +1,6 @@
 [package]
 name = "homekaraoke"
-version = "0.7.7"
+version = "0.10.1"
 description = "Home karaoke application"
 authors = ["Piotr Zalewa"]
 license = "MIT"
@@ -38,8 +38,10 @@ sha2 = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 regex = "1"
 tauri-plugin-os = "2.3.2"
-tauri-plugin-deep-link = "2"
-tauri-plugin-http = "2.5.6"
+# 2.6.2 fails to compile on Linux (builds rust-ini ParseOption with missing fields); unpin once fixed upstream
+tauri-plugin-deep-link = "=2.6.1"
+tauri-plugin-http = "2.10.0"
+tauri-plugin-updater = "2"
 keyring = { version = "3", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -55,3 +57,9 @@ souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] 
 [target.'cfg(target_os = "windows")'.dependencies]
 souvlaki = "0.8"
 keyring = { version = "3", features = ["windows-native"] }
+
+# Windows and Linux deliver a deep link to a new process; this plugin forwards it to the
+# running instance (where the OAuth state lives) and fires its on_open_url handler (#257).
+# macOS delivers deep links to the running app itself, so it does not need the plugin.
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

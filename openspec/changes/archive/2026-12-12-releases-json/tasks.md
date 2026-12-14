@@ -1,0 +1,4 @@
+- [x] Generator with tests
+- [x] Workflow, called by `release.yml` and runnable by hand
+- [x] Update check test with a real website response
+- [x] Deployment guide: secrets, re-run, withdrawing a release

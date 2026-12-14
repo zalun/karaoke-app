@@ -8,7 +8,10 @@ export interface SongRequest {
   id: string;
   title: string;
   status: SongRequestStatus;
+  /** Display name for the guest (used for UI display) */
   guest_name: string;
+  /** Unique identifier for the user (used for linking to singer, stable across sessions) */
+  user_id: string;
   requested_at: string;
   youtube_id?: string;
   artist?: string;
