@@ -23,6 +23,7 @@ export { updateService } from "./update";
 export type { UpdateInfo } from "./update";
 export {
   hostedSessionService,
+  hasHostedSessionEnded,
   getPersistedSessionId,
   persistSessionId,
   clearPersistedSessionId,
