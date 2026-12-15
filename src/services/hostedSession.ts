@@ -122,13 +122,19 @@ export interface SessionStats {
   totalGuests: number;
 }
 
+/**
+ * Status the website reports. It has one value more than the local HostedSessionStatus:
+ * "expired" never goes into the app's database, which accepts only active, paused and ended.
+ */
+export type RemoteSessionStatus = HostedSessionStatus | "expired";
+
 export interface HostedSession {
   id: string;
   sessionCode: string;
   joinUrl: string;
   qrCodeUrl: string;
   expiresAt?: string;
-  status: HostedSessionStatus;
+  status: RemoteSessionStatus;
   stats: SessionStats;
   /** "Guests must sign in": guests without an account cannot join (karaoke-website#62) */
   guestsMustSignIn: boolean;
@@ -148,13 +154,24 @@ interface CreateSessionResponse {
 interface GetSessionResponse {
   id: string;
   session_code: string;
-  status: HostedSessionStatus;
+  status: RemoteSessionStatus;
+  expires_at?: string;
   guests_must_sign_in?: boolean;
   stats: {
     pending_requests: number;
     approved_requests: number;
     total_guests: number;
   };
+}
+
+/**
+ * True when guests can no longer use the session. The website marks a session "expired" only
+ * every few hours, so until then an expired session still reads "active" with a past expiresAt.
+ */
+export function hasHostedSessionEnded(hostedSession: HostedSession): boolean {
+  const { status, expiresAt } = hostedSession;
+  if (status === "ended" || status === "expired") return true;
+  return expiresAt !== undefined && Date.parse(expiresAt) <= Date.now();
 }
 
 interface SongRequestResponse {
@@ -272,6 +289,7 @@ export const hostedSessionService = {
       sessionCode: data.session_code,
       joinUrl,
       qrCodeUrl: buildQrCodeUrl(joinUrl),
+      expiresAt: data.expires_at,
       status: data.status,
       stats: {
         pendingRequests: data.stats.pending_requests,

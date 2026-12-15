@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useSessionStore } from "./sessionStore";
-import type { Singer, Session } from "../services";
+import type { Singer, Session, HostedSession } from "../services";
 import { ApiError } from "../services";
 
 // Mock the services - use importOriginal to preserve the real ApiError class
@@ -47,6 +47,7 @@ vi.mock("../services", async (importOriginal) => {
       approveAllRequests: vi.fn(),
       setGuestsMustSignIn: vi.fn(),
     },
+    hasHostedSessionEnded: actual.hasHostedSessionEnded,
     getPersistedSessionId: vi.fn(),
     clearPersistedSessionId: vi.fn(),
     persistSessionId: vi.fn(),
@@ -1888,6 +1889,20 @@ describe("sessionStore - Hosted Session Restoration", () => {
       expect(useSessionStore.getState().hostedSession).toBeNull();
     });
 
+    it("should not restore a session that is still 'active' but past its expiry time (#213)", async () => {
+      useSessionStore.setState({ session: mockSessionWithHostedFields, hostedSession: null });
+      vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+      vi.mocked(hostedSessionService.getSession).mockResolvedValue({
+        ...mockHostedSession,
+        expiresAt: new Date(Date.now() - 1000).toISOString(),
+      });
+
+      await useSessionStore.getState().restoreHostedSession();
+
+      expect(useSessionStore.getState().hostedSession).toBeNull();
+      expect(sessionService.updateHostedSessionStatus).toHaveBeenCalledWith(1, "ended");
+    });
+
     it("should update hosted_session_status to 'ended' in DB when API returns ended (RESTORE-005)", async () => {
       useSessionStore.setState({ session: mockSessionWithHostedFields, hostedSession: null });
       vi.mocked(getPersistedSessionId).mockResolvedValue("session-123");
@@ -3043,6 +3058,124 @@ describe("sessionStore - Host Session", () => {
       await useSessionStore.getState().refreshHostedSession();
 
       expect(useSessionStore.getState().showHostModal).toBe(false);
+    });
+
+    describe("when the hosted session is over (#213)", () => {
+      const hostedLocalSession: Session = {
+        id: 7,
+        name: "Party",
+        started_at: "2026-01-01T00:00:00Z",
+        ended_at: null,
+        is_active: true,
+        hosted_session_id: "session-123",
+        hosted_by_user_id: "user-1",
+        hosted_session_status: "active",
+      };
+      const past = () => new Date(Date.now() - 1000).toISOString();
+      const future = () => new Date(Date.now() + 3600_000).toISOString();
+      const answer = (fields: Partial<HostedSession>) => () =>
+        vi.mocked(hostedSessionService.getSession).mockResolvedValue({
+          ...mockRefreshHostedSession,
+          ...fields,
+        });
+      const failure = (statusCode: number) => () =>
+        vi.mocked(hostedSessionService.getSession).mockRejectedValue(new ApiError(statusCode, "refused"));
+
+      beforeEach(() => {
+        useSessionStore.setState({
+          session: hostedLocalSession,
+          hostedSession: mockRefreshHostedSession,
+          showHostModal: true,
+        });
+        vi.mocked(authService.getTokens).mockResolvedValue(mockTokens);
+        vi.mocked(sessionService.updateHostedSessionStatus).mockResolvedValue(undefined);
+      });
+
+      it.each([
+        ["status 'expired'", answer({ status: "expired" })],
+        ["status 'ended'", answer({ status: "ended" })],
+        ["status 'active' past the expiry time", answer({ expiresAt: past() })],
+        ["error 403", failure(403)],
+        ["error 404", failure(404)],
+      ])("should let the user host again after %s", async (_name, serverAnswers) => {
+        const pollInterval = setInterval(() => {}, 1000);
+        useSessionStore.setState({ _hostedSessionPollInterval: pollInterval });
+        const clearIntervalSpy = vi.spyOn(global, "clearInterval");
+        serverAnswers();
+
+        await useSessionStore.getState().refreshHostedSession();
+
+        const state = useSessionStore.getState();
+        expect(state.hostedSession).toBeNull();
+        expect(state.showHostModal).toBe(false);
+        expect(state._hostedSessionPollInterval).toBeNull();
+        expect(clearIntervalSpy).toHaveBeenCalledWith(pollInterval);
+        expect(state.session?.hosted_session_status).toBe("ended");
+        // The database accepts only active, paused and ended
+        expect(sessionService.updateHostedSessionStatus).toHaveBeenCalledExactlyOnceWith(7, "ended");
+        expect(clearPersistedSessionId).toHaveBeenCalled();
+        expect(notify).toHaveBeenCalledExactlyOnceWith("warning", "Hosted session has ended or expired.");
+        const { emitSignal } = await import("../services");
+        expect(emitSignal).toHaveBeenCalledWith("app:hosting-stopped", undefined);
+      });
+
+      it.each([
+        ["active and not expired yet", answer({ expiresAt: future() })],
+        ["paused", answer({ status: "paused", expiresAt: future() })],
+      ])("should keep a session that is %s", async (_name, serverAnswers) => {
+        serverAnswers();
+
+        await useSessionStore.getState().refreshHostedSession();
+
+        expect(useSessionStore.getState().hostedSession?.id).toBe("session-123");
+        expect(sessionService.updateHostedSessionStatus).not.toHaveBeenCalled();
+      });
+
+      it("should stop hosting but keep the session restorable after error 401", async () => {
+        failure(401)();
+
+        await useSessionStore.getState().refreshHostedSession();
+
+        expect(useSessionStore.getState().hostedSession).toBeNull();
+        expect(useSessionStore.getState().session?.hosted_session_status).toBe("active");
+        expect(sessionService.updateHostedSessionStatus).not.toHaveBeenCalled();
+      });
+
+      it("should still let the user host again when the database write fails", async () => {
+        vi.mocked(sessionService.updateHostedSessionStatus).mockRejectedValue(new Error("DB locked"));
+        answer({ status: "expired" })();
+
+        await useSessionStore.getState().refreshHostedSession();
+
+        expect(useSessionStore.getState().hostedSession).toBeNull();
+        expect(useSessionStore.getState().session?.hosted_session_status).toBe("ended");
+        expect(notify).toHaveBeenCalledWith("warning", "Hosted session has ended or expired.");
+      });
+
+      it("should not touch a session hosted while the refresh was in flight", async () => {
+        const newHostedSession = { ...mockRefreshHostedSession, id: "session-456" };
+        vi.mocked(hostedSessionService.getSession).mockImplementation(async () => {
+          useSessionStore.setState({ hostedSession: newHostedSession });
+          return { ...mockRefreshHostedSession, status: "expired" };
+        });
+
+        await useSessionStore.getState().refreshHostedSession();
+
+        expect(useSessionStore.getState().hostedSession).toEqual(newHostedSession);
+        expect(sessionService.updateHostedSessionStatus).not.toHaveBeenCalled();
+      });
+
+      it("should leave the status of another local session alone", async () => {
+        const otherSession = { ...hostedLocalSession, id: 8, hosted_session_id: "session-other" };
+        useSessionStore.setState({ session: otherSession });
+        answer({ status: "expired" })();
+
+        await useSessionStore.getState().refreshHostedSession();
+
+        expect(useSessionStore.getState().hostedSession).toBeNull();
+        expect(useSessionStore.getState().session).toEqual(otherSession);
+        expect(sessionService.updateHostedSessionStatus).not.toHaveBeenCalled();
+      });
     });
 
     it("should NOT clear persisted session ID on network error", async () => {

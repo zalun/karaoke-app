@@ -3,6 +3,7 @@ import {
   createLogger,
   sessionService,
   hostedSessionService,
+  hasHostedSessionEnded,
   persistSessionId,
   clearPersistedSessionId,
   HOSTED_SESSION_STATUS,
@@ -176,6 +177,7 @@ interface SessionState {
   hostSession: () => Promise<void>;
   stopHosting: () => Promise<void>;
   refreshHostedSession: () => Promise<void>;
+  _clearHostedSession: (hostedSessionId: string, options: { markEnded: boolean }) => Promise<void>;
   restoreHostedSession: () => Promise<void>;
   /**
    * Turn "Guests must sign in" on or off for the hosted session. Throws on any failure (no hosted
@@ -979,6 +981,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         hostedSession.id
       );
 
+      // An expired session is a normal answer, not an error
+      if (hasHostedSessionEnded(updated)) {
+        log.info(`Hosted session is over (status: ${updated.status}), clearing`);
+        await get()._clearHostedSession(hostedSession.id, { markEnded: true });
+        return;
+      }
+
       // Check for new requests and show notification
       const previousCount = get().previousPendingCount;
       const newCount = updated.stats.pendingRequests;
@@ -1025,22 +1034,53 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       });
       // If session is ended, invalid, or auth failed, clear it
       // Use ApiError instanceof check for reliable status code detection
-      const shouldClear =
-        error instanceof ApiError && [401, 403, 404].includes(error.statusCode);
-      if (shouldClear) {
+      if (error instanceof ApiError && [401, 403, 404].includes(error.statusCode)) {
         log.warn("Hosted session no longer valid, clearing");
-        // Clear persisted session ID to prevent restore attempts on next startup
-        await clearPersistedSessionId();
-        const interval = get()._hostedSessionPollInterval;
-        if (interval) {
-          clearInterval(interval);
-        }
-        set({ hostedSession: null, showHostModal: false, _hostedSessionPollInterval: null });
-        notify("warning", "Hosted session has ended or expired.");
+        // 401 is about the sign-in: the session may still be live, so it stays restorable
+        await get()._clearHostedSession(hostedSession.id, { markEnded: error.statusCode !== 401 });
       }
     } finally {
       set({ _isRefreshingHostedSession: false });
     }
+  },
+
+  _clearHostedSession: async (hostedSessionId, { markEnded }) => {
+    const { session, hostedSession, _hostedSessionPollInterval } = get();
+    // The host may have stopped or hosted again while the refresh was in flight
+    if (hostedSession?.id !== hostedSessionId) {
+      log.debug("Skipping clear: another hosted session is current");
+      return;
+    }
+
+    if (_hostedSessionPollInterval) {
+      clearInterval(_hostedSessionPollInterval);
+    }
+    const endedSession =
+      markEnded && session?.hosted_session_id === hostedSessionId ? session : null;
+    set({
+      ...(endedSession && {
+        session: { ...endedSession, hosted_session_status: HOSTED_SESSION_STATUS.ENDED },
+      }),
+      hostedSession: null,
+      showHostModal: false,
+      _hostedSessionPollInterval: null,
+      previousPendingCount: -1,
+      processingRequestIds: new Set(),
+    });
+    notify("warning", "Hosted session has ended or expired.");
+
+    // The state above already lets the user host again, so a failed write is only logged
+    try {
+      await clearPersistedSessionId();
+      if (endedSession) {
+        await sessionService.updateHostedSessionStatus(endedSession.id, HOSTED_SESSION_STATUS.ENDED);
+      }
+    } catch (dbError) {
+      const dbMessage = dbError instanceof Error ? dbError.message : String(dbError);
+      log.error(`Failed to save the end of the hosted session: ${dbMessage}`);
+    }
+
+    await emitSignal(APP_SIGNALS.HOSTING_STOPPED, undefined);
   },
 
   restoreHostedSession: async () => {
@@ -1141,8 +1181,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         sessionIdToRestore
       );
 
-      // RESTORE-005: If API returns non-active status, update local status to 'ended'
-      if (restoredSession.status !== HOSTED_SESSION_STATUS.ACTIVE) {
+      // RESTORE-005: If the session is not active or has expired, update local status to 'ended'
+      if (
+        restoredSession.status !== HOSTED_SESSION_STATUS.ACTIVE ||
+        hasHostedSessionEnded(restoredSession)
+      ) {
         log.info(`Persisted session is ${restoredSession.status}, updating status to 'ended'`);
         // Update hosted_session_status to 'ended' in DB
         await sessionService.updateHostedSessionStatus(session.id, HOSTED_SESSION_STATUS.ENDED);

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- When a hosted session expires, the app stops showing it as hosted and you can host again (#213)
 - macOS: after "Install & restart", the app opens in front of other windows (#272). This takes effect from the update after the one that brings this fix
 
 ## [0.10.1] - 2026-12-03

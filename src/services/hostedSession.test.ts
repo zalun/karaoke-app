@@ -748,6 +748,17 @@ describe("hostedSessionService guests must sign in", () => {
   };
 
   describe("getSession", () => {
+    it("reads the status and expiry time the website sends for an expired session (#213)", async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({ ...SESSION_BODY, status: "expired", expires_at: "2026-12-03T23:00:00Z" })
+      );
+
+      const session = await hostedSessionService.getSession("token-123", "session-123");
+
+      expect(session.status).toBe("expired");
+      expect(session.expiresAt).toBe("2026-12-03T23:00:00Z");
+    });
+
     it("reads guests_must_sign_in from the session", async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ ...SESSION_BODY, guests_must_sign_in: true }));
 
