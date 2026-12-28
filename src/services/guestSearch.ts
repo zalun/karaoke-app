@@ -86,7 +86,6 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
   const guestSearches = new Map<string, number[]>();
   let sessionSearches: number[] = [];
   let running = 0;
-
   let methodRead: Promise<SearchMethod> | null = null;
 
   /** Requests that arrive together share one read. */
@@ -122,16 +121,33 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
     if (running >= GUEST_SEARCH_MAX_CONCURRENT) {
       waits.push(1000);
     }
-    if (waits.length > 0) {
-      return Math.max(1, Math.ceil(Math.max(...waits) / 1000));
-    }
-    return null;
+    if (waits.length === 0) return null;
+    return Math.max(1, Math.ceil(Math.max(...waits) / 1000));
   }
 
   function record(guestId: string): void {
     const time = now();
     guestSearches.set(guestId, [...(guestSearches.get(guestId) ?? []), time]);
     sessionSearches.push(time);
+  }
+
+  /** Counts as running from the call itself, before the first await. */
+  async function runSearch(
+    method: SearchMethod,
+    query: string,
+    limit: number
+  ): Promise<GuestSearchResult[]> {
+    running++;
+    try {
+      const found =
+        method === "api" ? await deps.apiSearch(query, limit) : await deps.search(query, limit);
+      return found
+        .filter((result) => result.id)
+        .slice(0, limit)
+        .map(toGuestResult);
+    } finally {
+      running--;
+    }
   }
 
   function failure(
@@ -187,21 +203,9 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
       const retryAfter = waitFor(guestId);
       if (retryAfter !== null) return refuse(retryAfter);
       record(guestId);
-      running++;
-      try {
-        const found =
-          method === "api"
-            ? await deps.apiSearch(trimmed, limit)
-            : await deps.search(trimmed, limit);
-        const results = found
-          .filter((result) => result.id)
-          .slice(0, limit)
-          .map(toGuestResult);
-        log.info(describe(`results=${results.length}`));
-        return { requestId, results };
-      } finally {
-        running--;
-      }
+      const results = await runSearch(method, trimmed, limit);
+      log.info(describe(`results=${results.length}`));
+      return { requestId, results };
     } catch (error) {
       log.error(`${describe("error=SEARCH_FAILED")}:`, error);
       return failure(requestId, "SEARCH_FAILED");
