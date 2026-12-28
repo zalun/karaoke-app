@@ -17,7 +17,7 @@ export function isSupabaseConfigured(): boolean {
 
 /**
  * Create a Supabase client without authentication.
- * Use this for anonymous operations only.
+ * Use this for anonymous operations, or through `createRealtimeClient`.
  */
 export function createAnonClient(): SupabaseClient {
   if (!isSupabaseConfigured()) {

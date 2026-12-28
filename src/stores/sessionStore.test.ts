@@ -678,6 +678,27 @@ describe("sessionStore - Session Lifecycle", () => {
       expect(mockResetState).toHaveBeenCalled();
     });
 
+    it("should stop the guest search relay of a hosted session", async () => {
+      useSessionStore.setState({
+        session: mockSession,
+        hostedSession: {
+          id: "session-123",
+          sessionCode: "HK-TEST-1234",
+          joinUrl: "https://homekaraoke.app/join/HK-TEST-1234",
+          qrCodeUrl: "https://example.com/qr",
+          status: "active",
+          stats: { pendingRequests: 0, approvedRequests: 0, totalGuests: 0 },
+          guestsMustSignIn: false,
+        },
+      });
+      vi.mocked(sessionService.endSession).mockResolvedValue();
+      vi.mocked(useQueueStore.getState).mockReturnValue(createMockQueueState());
+
+      await useSessionStore.getState().endSession();
+
+      expect(guestSearchChannel.stop).toHaveBeenCalled();
+    });
+
     it("should emit SESSION_ENDED signal after session ends", async () => {
       const { emitSignal, APP_SIGNALS } = await import("../services");
       vi.mocked(emitSignal).mockClear();
@@ -2652,6 +2673,7 @@ describe("sessionStore - Host Session", () => {
       expect(clearPersistedSessionId).toHaveBeenCalled();
       // Local state should still be cleared
       expect(useSessionStore.getState().hostedSession).toBeNull();
+      expect(guestSearchChannel.stop).toHaveBeenCalled();
     });
 
     it("should clear polling interval on stop", async () => {

@@ -10,6 +10,7 @@ import { APP_SIGNALS, listenForSignal } from "./appSignals";
 import { authService } from "./auth";
 import {
   createGuestSearchHandler,
+  describeError,
   guestSearchTopic,
   GUEST_SEARCH_PROTOCOL,
   GUEST_SEARCH_REQUEST_EVENT,
@@ -24,11 +25,15 @@ const log = createLogger("GuestSearchChannel");
 interface Relay {
   sessionId: string;
   handler: ReturnType<typeof createGuestSearchHandler>;
-  // One client per relay: a reused one may still be disconnecting from the last
-  // channel, and then would not connect again
+  // Both null while dormant. A fresh client for each join: a reused one may still
+  // be disconnecting from the last channel, and then would not connect again
   client: SupabaseClient | null;
   channel: RealtimeChannel | null;
   closed: boolean;
+  // The wait for sign-in is logged, until the next join
+  waiting: boolean;
+  // The joins and leaves, one after another
+  queue: Promise<void>;
   unlisten: UnlistenFn[];
 }
 
@@ -37,9 +42,9 @@ let current: Relay | null = null;
 
 async function onRequest(relay: Relay, channel: RealtimeChannel, payload: unknown): Promise<void> {
   try {
-    if (current !== relay) return;
+    if (current !== relay || relay.channel !== channel) return;
     const response = await relay.handler.handle(payload);
-    // The session may have been stopped or replaced while the search ran
+    // The session may have been stopped or replaced, or the channel left, meanwhile
     if (!response || current !== relay || relay.channel !== channel) return;
 
     const result = await channel.send({
@@ -51,7 +56,7 @@ async function onRequest(relay: Relay, channel: RealtimeChannel, payload: unknow
       log.warn(`Failed to send a search response: ${result}`);
     }
   } catch (error) {
-    log.error("Failed to answer a search request:", error);
+    log.error(`Failed to answer a search request: ${describeError(error)}`);
   }
 }
 
@@ -66,7 +71,8 @@ function join(relay: Relay, client: SupabaseClient): void {
   });
   relay.channel = channel;
   relay.closed = false;
-  let lastStatus = "";
+  relay.waiting = false;
+  let lastWarning = "";
 
   channel
     .on("broadcast", { event: GUEST_SEARCH_REQUEST_EVENT }, ({ payload }) => {
@@ -75,10 +81,9 @@ function join(relay: Relay, client: SupabaseClient): void {
     .subscribe((status, err) => {
       if (current !== relay || relay.channel !== channel) return;
       const state: string = status;
-      const changed = state !== lastStatus;
-      lastStatus = state;
 
       if (state === "SUBSCRIBED") {
+        lastWarning = "";
         log.info("Listening for guest searches");
         // Tracked on every join: a rejoin loses the presence
         channel
@@ -86,17 +91,22 @@ function join(relay: Relay, client: SupabaseClient): void {
           .then((result) => {
             if (result !== "ok") log.warn(`Failed to track presence: ${result}`);
           })
-          .catch((error) => log.warn("Failed to track presence:", error));
+          .catch((error) => log.warn(`Failed to track presence: ${describeError(error)}`));
         return;
       }
       relay.closed = state === "CLOSED";
-      if (changed) {
-        log.warn(`Guest search channel ${state}${err ? `: ${err.message}` : ""}`);
+      const warning = `Guest search channel ${state}${err ? `: ${err.message}` : ""}`;
+      if (warning !== lastWarning) {
+        lastWarning = warning;
+        log.warn(warning);
       }
     });
 }
 
-/** Gives the Realtime connection the stored access token. False when there is none. */
+/**
+ * Gives the Realtime connection the stored access token. False when there is
+ * none, or when the relay was replaced or stopped meanwhile.
+ */
 async function applyToken(relay: Relay, client: SupabaseClient): Promise<boolean> {
   const tokens = await authService.getTokens();
   // An empty token would make the client fall back to the anonymous key
@@ -105,17 +115,79 @@ async function applyToken(relay: Relay, client: SupabaseClient): Promise<boolean
   return current === relay;
 }
 
-async function onTokensRefreshed(relay: Relay): Promise<void> {
+/** Removes the channel, which ends the host presence, and drops its client. */
+async function leave(relay: Relay): Promise<void> {
+  const { client, channel } = relay;
+  if (!client) return;
+  // Cleared first: the old channel's callbacks must find it gone
+  relay.client = null;
+  relay.channel = null;
+
   try {
-    const { client } = relay;
-    if (!client || !(await applyToken(relay, client))) return;
-    // Realtime rejoins after errors, but not a channel the server has closed
-    if (relay.closed) {
-      join(relay, client);
+    if (channel) {
+      const result = await client.removeChannel(channel);
+      if (result !== "ok") log.warn(`Failed to leave the guest search channel: ${result}`);
     }
   } catch (error) {
-    log.warn("Failed to pass the refreshed token to Realtime:", error);
+    log.warn(`Failed to leave the guest search channel: ${describeError(error)}`);
+  } finally {
+    // A failed leave keeps the socket, and with it the presence, open
+    try {
+      client.realtime.disconnect();
+    } catch (error) {
+      log.warn(`Failed to disconnect from Realtime: ${describeError(error)}`);
+    }
   }
+}
+
+/** Leaves the channel but keeps the relay, so that a later sign-in joins again. */
+async function goDormant(relay: Relay): Promise<void> {
+  if (!relay.waiting) {
+    relay.waiting = true;
+    log.warn("No access token, guest search relay is waiting for sign-in");
+  }
+  await leave(relay);
+}
+
+/** Passes the token to the joined channel, or joins when there is none. */
+async function connect(relay: Relay): Promise<void> {
+  // Realtime rejoins after errors, but not a channel the server has closed
+  const joined = relay.closed ? null : relay.client;
+  if (joined) {
+    if (!(await applyToken(relay, joined)) && current === relay) await goDormant(relay);
+    return;
+  }
+
+  await leave(relay);
+  if (current !== relay) return;
+  try {
+    const client = createRealtimeClient();
+    relay.client = client;
+    if (await applyToken(relay, client)) {
+      join(relay, client);
+    } else if (current === relay) {
+      await goDormant(relay);
+    }
+  } catch (error) {
+    await leave(relay);
+    throw error;
+  }
+}
+
+/**
+ * Runs the joins and leaves of a relay one at a time: its signals arrive back to
+ * back. The returned promise never rejects.
+ */
+function enqueue(relay: Relay, step: (relay: Relay) => Promise<void>): Promise<void> {
+  relay.queue = relay.queue.then(async () => {
+    if (current !== relay) return;
+    try {
+      await step(relay);
+    } catch (error) {
+      log.error(`Failed to connect the guest search relay: ${describeError(error)}`);
+    }
+  });
+  return relay.queue;
 }
 
 /** Keeps the unlisten function for stop(), or calls it if the relay is already gone. */
@@ -135,16 +207,11 @@ async function stop(): Promise<void> {
 
   try {
     relay.unlisten.forEach((unlisten) => unlisten());
-    if (relay.client && relay.channel) {
-      await relay.client.removeChannel(relay.channel);
-    }
-    log.debug("Guest search relay stopped");
   } catch (error) {
-    log.warn("Failed to leave the guest search channel:", error);
-  } finally {
-    // A failed leave keeps the socket, and with it the presence, open
-    relay.client?.realtime.disconnect();
+    log.warn(`Failed to remove the guest search listeners: ${describeError(error)}`);
   }
+  await leave(relay);
+  log.debug("Guest search relay stopped");
 }
 
 async function start(hostedSessionId: string): Promise<void> {
@@ -167,6 +234,8 @@ async function start(hostedSessionId: string): Promise<void> {
     client: null,
     channel: null,
     closed: false,
+    waiting: false,
+    queue: Promise.resolve(),
     unlisten: [],
   };
   current = relay;
@@ -177,26 +246,21 @@ async function start(hostedSessionId: string): Promise<void> {
 
     // Signing out leaves the hosted session in the store, so it is watched here
     const loggedOut = await listenForSignal(APP_SIGNALS.USER_LOGGED_OUT, () => {
-      if (current === relay) void stop();
+      void enqueue(relay, goDormant);
     });
     if (!keep(relay, loggedOut)) return;
-    const refreshed = await listenForSignal(APP_SIGNALS.TOKENS_REFRESHED, () => {
-      void onTokensRefreshed(relay);
-    });
-    if (!keep(relay, refreshed)) return;
-
-    const client = createRealtimeClient();
-    relay.client = client;
-    if (!(await applyToken(relay, client))) {
-      if (current === relay) {
-        log.warn("No access token, guest search relay not started");
-        await stop();
-      }
-      return;
+    // USER_LOGGED_IN also comes with the periodic profile refreshes
+    for (const signal of [APP_SIGNALS.USER_LOGGED_IN, APP_SIGNALS.TOKENS_REFRESHED]) {
+      const signedIn = await listenForSignal(signal, () => {
+        void enqueue(relay, connect);
+      });
+      if (!keep(relay, signedIn)) return;
     }
-    join(relay, client);
+
+    await enqueue(relay, connect);
   } catch (error) {
-    log.error("Failed to start the guest search relay:", error);
+    // Without the listeners nothing would retry
+    log.error(`Failed to start the guest search relay: ${describeError(error)}`);
     if (current === relay) {
       await stop();
     }

@@ -1,6 +1,7 @@
 /**
  * Answers the song searches that guests of a hosted session relay through the app.
- * The transport lives in guestSearchChannel.ts; everything here is injected.
+ * The transport lives in guestSearchChannel.ts; the search functions and the
+ * clock are injected.
  */
 
 import { createLogger } from "./logger";
@@ -20,6 +21,7 @@ export const GUEST_SEARCH_MAX_CONCURRENT = 4;
 export const GUEST_SEARCH_MAX_RESULTS = 10;
 export const GUEST_SEARCH_MAX_QUERY_LENGTH = 200;
 export const GUEST_SEARCH_MAX_ID_LENGTH = 64;
+export const GUEST_SEARCH_TIMEOUT_MS = 20 * 1000;
 
 export function guestSearchTopic(hostedSessionId: string): string {
   return `session-search-${hostedSessionId}`;
@@ -39,9 +41,13 @@ export type GuestSearchErrorCode =
   | "RATE_LIMITED"
   | "SEARCH_FAILED";
 
+export type GuestSearchError =
+  | { code: "RATE_LIMITED"; message: string; retryAfter: number }
+  | { code: Exclude<GuestSearchErrorCode, "RATE_LIMITED">; message: string; retryAfter?: never };
+
 export type GuestSearchResponse =
-  | { requestId: string; results: GuestSearchResult[] }
-  | { requestId: string; error: { code: GuestSearchErrorCode; message: string; retryAfter?: number } };
+  | { requestId: string; results: GuestSearchResult[]; error?: never }
+  | { requestId: string; error: GuestSearchError; results?: never };
 
 export interface GuestSearchDeps {
   getSearchMethod(): Promise<SearchMethod>;
@@ -56,6 +62,15 @@ const ERROR_MESSAGES: Record<GuestSearchErrorCode, string> = {
   RATE_LIMITED: "Too many searches, try again shortly",
   SEARCH_FAILED: "Search failed",
 };
+
+/** The message of an error for a log line: the logger writes an Error object as {}. */
+export function describeError(error: unknown): string {
+  // Tauri commands reject with plain objects such as { type, message }
+  if (typeof error === "object" && error !== null && "message" in error) {
+    return String(error.message);
+  }
+  return String(error);
+}
 
 function isId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= GUEST_SEARCH_MAX_ID_LENGTH;
@@ -87,6 +102,7 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
   let sessionSearches: number[] = [];
   let running = 0;
   let methodRead: Promise<SearchMethod> | null = null;
+  let warnedUnanswerable = false;
 
   /** Requests that arrive together share one read. */
   function readMethod(): Promise<SearchMethod> {
@@ -96,7 +112,10 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
     return methodRead;
   }
 
-  /** Seconds the guest has to wait, or null when a search may start now. */
+  /**
+   * Seconds to wait under the guest, session and concurrency limits, or null when
+   * a search may start now. Prunes the expired entries.
+   */
   function waitFor(guestId: string): number | null {
     const time = now();
     const recent = (times: number[]) => times.filter((t) => time - t < GUEST_SEARCH_WINDOW_MS);
@@ -138,27 +157,38 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
     limit: number
   ): Promise<GuestSearchResult[]> {
     running++;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const found =
-        method === "api" ? await deps.apiSearch(query, limit) : await deps.search(query, limit);
+      // A search that never settles must not keep its slot
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Search timed out after ${GUEST_SEARCH_TIMEOUT_MS} ms`)),
+          GUEST_SEARCH_TIMEOUT_MS
+        );
+      });
+      const searching =
+        method === "api" ? deps.apiSearch(query, limit) : deps.search(query, limit);
+      const found = await Promise.race([searching, timeout]);
       return found
         .filter((result) => result.id)
         .slice(0, limit)
         .map(toGuestResult);
     } finally {
+      clearTimeout(timer);
       running--;
     }
   }
 
   function failure(
     requestId: string,
-    code: GuestSearchErrorCode,
-    retryAfter?: number
+    code: Exclude<GuestSearchErrorCode, "RATE_LIMITED">
   ): GuestSearchResponse {
-    return {
-      requestId,
-      error: { code, message: ERROR_MESSAGES[code], ...(retryAfter !== undefined && { retryAfter }) },
-    };
+    return { requestId, error: { code, message: ERROR_MESSAGES[code] } };
+  }
+
+  function rateLimited(requestId: string, retryAfter: number): GuestSearchResponse {
+    const code = "RATE_LIMITED";
+    return { requestId, error: { code, message: ERROR_MESSAGES[code], retryAfter } };
   }
 
   async function answer(
@@ -185,7 +215,7 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
 
     const refuse = (retryAfter: number) => {
       log.debug(describe("error=RATE_LIMITED"));
-      return failure(requestId, "RATE_LIMITED", retryAfter);
+      return rateLimited(requestId, retryAfter);
     };
 
     try {
@@ -207,19 +237,32 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
       log.info(describe(`results=${results.length}`));
       return { requestId, results };
     } catch (error) {
-      log.error(`${describe("error=SEARCH_FAILED")}:`, error);
+      log.error(`${describe("error=SEARCH_FAILED")}: ${describeError(error)}`);
       return failure(requestId, "SEARCH_FAILED");
     }
+  }
+
+  /** Warns once: the payloads come from the network and could flood the log. */
+  function drop(): null {
+    if (!warnedUnanswerable) {
+      warnedUnanswerable = true;
+      log.warn("Dropped a search request that cannot be answered (no usable requestId)");
+    }
+    return null;
   }
 
   return {
     async handle(payload: unknown): Promise<GuestSearchResponse | null> {
       if (typeof payload !== "object" || payload === null) {
-        return null;
+        return drop();
       }
       const request = payload as Record<string, unknown>;
       const { requestId } = request;
-      if (!isId(requestId) || inFlight.has(requestId)) {
+      if (!isId(requestId)) {
+        return drop();
+      }
+      // Delivered again while it runs: the first one answers
+      if (inFlight.has(requestId)) {
         return null;
       }
 

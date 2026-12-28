@@ -1,15 +1,21 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
 
 vi.mock("./logger", () => ({
   createLogger: () => ({
     debug: vi.fn(),
     info: vi.fn(),
-    warn: vi.fn(),
+    warn,
     error: vi.fn(),
   }),
 }));
 
-import { createGuestSearchHandler, guestSearchTopic } from "./guestSearch";
+import {
+  createGuestSearchHandler,
+  guestSearchTopic,
+  GUEST_SEARCH_TIMEOUT_MS,
+} from "./guestSearch";
 import type { SearchMethod } from "./youtube";
 import type { SearchResult } from "../types";
 
@@ -42,12 +48,23 @@ const rateLimited = (retryAfter: number) => ({
   error: { code: "RATE_LIMITED", retryAfter },
 });
 
+/** Makes the API search wait until the returned functions are called. */
+function holdSearches(): (() => void)[] {
+  const finish: (() => void)[] = [];
+  apiSearch.mockImplementation(() => new Promise((resolve) => finish.push(() => resolve([]))));
+  return finish;
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   time = 1_000_000;
   getSearchMethod.mockResolvedValue("api");
   apiSearch.mockResolvedValue([video("a")]);
   search.mockResolvedValue([video("b")]);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("guestSearchTopic", () => {
@@ -175,9 +192,11 @@ describe("guest search handler", () => {
     expect(apiSearch).toHaveBeenCalledTimes(10);
     expect(await handler.handle(request({ guestId: "guest-2" }))).toHaveProperty("results");
 
-    // Refused requests did not extend the window
+    // Refused requests did not extend the window: all 10 are free again
     time += 39_500;
-    expect(await handler.handle(request())).toHaveProperty("results");
+    for (let i = 0; i < 10; i++) {
+      expect(await handler.handle(request())).toHaveProperty("results");
+    }
   });
 
   it("reads the method once for requests that arrive together, and not over a limit", async () => {
@@ -223,6 +242,84 @@ describe("guest search handler", () => {
     expect(await handler.handle(request({ guestId: "guest-5" }))).toHaveProperty("results");
   });
 
+  it("counts the searches of a burst before any of them ends", async () => {
+    const finish = holdSearches();
+    const handler = makeHandler();
+
+    const burst = Promise.all(
+      [1, 2, 3, 4, 5].map((i) => handler.handle(request({ guestId: `guest-${i}` })))
+    );
+    await vi.waitFor(() => expect(finish).toHaveLength(4));
+    finish.forEach((done) => done());
+    const responses = await burst;
+
+    expect(apiSearch).toHaveBeenCalledTimes(4);
+    expect(responses.filter((response) => response?.error)).toMatchObject([rateLimited(1)]);
+  });
+
+  it("holds the guest limit for requests that arrive together", async () => {
+    const handler = makeHandler();
+    for (let i = 0; i < 9; i++) {
+      await handler.handle(request());
+    }
+
+    const responses = await Promise.all([handler.handle(request()), handler.handle(request())]);
+
+    expect(responses.filter((response) => response?.error)).toMatchObject([rateLimited(60)]);
+    expect(apiSearch).toHaveBeenCalledTimes(10);
+  });
+
+  it("frees the slot of a failed search", async () => {
+    const handler = makeHandler();
+    for (let i = 0; i < 4; i++) {
+      apiSearch.mockRejectedValueOnce(new Error("boom"));
+      expect(await handler.handle(request())).toMatchObject({ error: { code: "SEARCH_FAILED" } });
+    }
+
+    expect(await handler.handle(request())).toHaveProperty("results");
+  });
+
+  it("gives up a search that does not finish and frees its slot", async () => {
+    vi.useFakeTimers();
+    holdSearches();
+    const handler = makeHandler();
+    const running = [1, 2, 3, 4].map((i) => handler.handle(request({ guestId: `guest-${i}` })));
+
+    await vi.advanceTimersByTimeAsync(GUEST_SEARCH_TIMEOUT_MS - 1);
+    expect(apiSearch).toHaveBeenCalledTimes(4);
+    expect(await handler.handle(request({ guestId: "guest-5" }))).toMatchObject(rateLimited(1));
+
+    await vi.advanceTimersByTimeAsync(1);
+    for (const response of await Promise.all(running)) {
+      expect(response).toMatchObject({ error: { code: "SEARCH_FAILED" } });
+    }
+    apiSearch.mockResolvedValue([]);
+    expect(await handler.handle(request({ guestId: "guest-5" }))).toHaveProperty("results");
+  });
+
+  it.each([
+    ["succeeds", () => apiSearch.mockResolvedValue([])],
+    ["fails", () => apiSearch.mockRejectedValue(new Error("boom"))],
+  ])("leaves no timer behind when the search %s", async (_name, arrange) => {
+    vi.useFakeTimers();
+    arrange();
+
+    await makeHandler().handle(request());
+
+    expect(apiSearch).toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("warns once about payloads it cannot answer, without their content", async () => {
+    const handler = makeHandler();
+
+    await handler.handle("secret text");
+    await handler.handle({ requestId: 5, query: "secret text" });
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0].join(" ")).not.toContain("secret text");
+  });
+
   it.each([
     ["a missing guest id", { guestId: undefined }],
     ["an empty guest id", { guestId: "" }],
@@ -259,5 +356,6 @@ describe("guest search handler", () => {
     expect(await handler.handle(payload)).toBeNull();
     expect(await first).toHaveProperty("results");
     expect(apiSearch).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
   });
 });

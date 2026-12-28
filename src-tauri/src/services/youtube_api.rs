@@ -183,7 +183,7 @@ impl YouTubeApiService {
             ])
             .send()
             .await
-            .map_err(|e| YouTubeApiError::Network(e.to_string()))?;
+            .map_err(|e| YouTubeApiError::Network(e.without_url().to_string()))?;
 
         let status = response.status();
 
@@ -321,7 +321,7 @@ impl YouTubeApiService {
             ])
             .send()
             .await
-            .map_err(|e| YouTubeApiError::Network(e.to_string()))?;
+            .map_err(|e| YouTubeApiError::Network(e.without_url().to_string()))?;
 
         if !response.status().is_success() {
             return Err(YouTubeApiError::Network(format!(
@@ -408,7 +408,7 @@ impl YouTubeApiService {
             ])
             .send()
             .await
-            .map_err(|e| YouTubeApiError::Network(e.to_string()))?;
+            .map_err(|e| YouTubeApiError::Network(e.without_url().to_string()))?;
 
         let status = response.status();
 

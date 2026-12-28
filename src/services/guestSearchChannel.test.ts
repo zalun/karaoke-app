@@ -1,34 +1,21 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const mocks = vi.hoisted(() => {
-  const channel = {
-    on: vi.fn(),
-    subscribe: vi.fn(),
-    track: vi.fn(),
-    send: vi.fn(),
-  };
-  const client = {
-    realtime: { setAuth: vi.fn(), disconnect: vi.fn() },
-    channel: vi.fn(),
-    removeChannel: vi.fn(),
-  };
-  return {
-    channel,
-    client,
-    createRealtimeClient: vi.fn(),
-    isSupabaseConfigured: vi.fn(),
-    getTokens: vi.fn(),
-    listenForSignal: vi.fn(),
-    getSearchMethod: vi.fn(),
-    apiSearch: vi.fn(),
-  };
-});
+const mocks = vi.hoisted(() => ({
+  createRealtimeClient: vi.fn(),
+  isSupabaseConfigured: vi.fn(),
+  getTokens: vi.fn(),
+  listenForSignal: vi.fn(),
+  getSearchMethod: vi.fn(),
+  search: vi.fn(),
+  apiSearch: vi.fn(),
+  warn: vi.fn(),
+}));
 
 vi.mock("./logger", () => ({
   createLogger: () => ({
     debug: vi.fn(),
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: mocks.warn,
     error: vi.fn(),
   }),
 }));
@@ -39,6 +26,7 @@ vi.mock("./supabase", () => ({
 vi.mock("./auth", () => ({ authService: { getTokens: mocks.getTokens } }));
 vi.mock("./appSignals", () => ({
   APP_SIGNALS: {
+    USER_LOGGED_IN: "app:user-logged-in",
     TOKENS_REFRESHED: "app:tokens-refreshed",
     USER_LOGGED_OUT: "app:user-logged-out",
   },
@@ -47,47 +35,81 @@ vi.mock("./appSignals", () => ({
 vi.mock("./youtube", () => ({
   youtubeService: {
     getSearchMethod: mocks.getSearchMethod,
-    search: vi.fn(),
+    search: mocks.search,
     apiSearch: mocks.apiSearch,
   },
 }));
 
 import { guestSearchChannel } from "./guestSearchChannel";
 
-const { channel, client } = mocks;
+function fakeChannel() {
+  const channel = {
+    onRequest: (_message: { payload: unknown }) => {},
+    onStatus: (_status: string, _err?: Error) => {},
+    on: vi.fn((_type: string, _filter: unknown, callback: (message: unknown) => void) => {
+      channel.onRequest = callback;
+      return channel;
+    }),
+    subscribe: vi.fn((callback: (status: string, err?: Error) => void) => {
+      channel.onStatus = callback;
+      return channel;
+    }),
+    track: vi.fn().mockResolvedValue("ok"),
+    send: vi.fn().mockResolvedValue("ok"),
+  };
+  return channel;
+}
+
+function fakeClient() {
+  return {
+    realtime: { setAuth: vi.fn().mockResolvedValue(undefined), disconnect: vi.fn() },
+    channel: vi.fn((_topic: string, _options: unknown) => {
+      const channel = fakeChannel();
+      channels.push(channel);
+      return channel;
+    }),
+    removeChannel: vi.fn().mockResolvedValue("ok"),
+  };
+}
+
+// In the order of creation
+let clients: ReturnType<typeof fakeClient>[];
+let channels: ReturnType<typeof fakeChannel>[];
 const signals = new Map<string, () => void>();
 const unlisten = vi.fn();
-let onRequest: (message: { payload: unknown }) => void;
-let onStatus: (status: string, err?: Error) => void;
 
 const request = { requestId: "r1", guestId: "guest-1", query: "abba" };
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const emit = async (signal: "user-logged-in" | "tokens-refreshed" | "user-logged-out") => {
+  signals.get(`app:${signal}`)?.();
+  await flush();
+};
+const joinedTopics = () =>
+  clients.flatMap((client) => client.channel.mock.calls.map(([topic]) => topic));
+const warnings = () => mocks.warn.mock.calls.map(([message]) => String(message));
 
 beforeEach(() => {
   vi.resetAllMocks();
+  clients = [];
+  channels = [];
   signals.clear();
   mocks.isSupabaseConfigured.mockReturnValue(true);
-  mocks.createRealtimeClient.mockReturnValue(client);
+  mocks.createRealtimeClient.mockImplementation(() => {
+    const client = fakeClient();
+    clients.push(client);
+    return client;
+  });
   mocks.getTokens.mockResolvedValue({ access_token: "token-1" });
   mocks.listenForSignal.mockImplementation(async (signal: string, callback: () => void) => {
     signals.set(signal, callback);
-    return unlisten;
+    return () => {
+      signals.delete(signal);
+      unlisten();
+    };
   });
   mocks.getSearchMethod.mockResolvedValue("api");
+  mocks.search.mockResolvedValue([]);
   mocks.apiSearch.mockResolvedValue([]);
-  client.realtime.setAuth.mockResolvedValue(undefined);
-  client.channel.mockReturnValue(channel);
-  client.removeChannel.mockResolvedValue("ok");
-  channel.on.mockImplementation((_type, _filter, callback) => {
-    onRequest = callback;
-    return channel;
-  });
-  channel.subscribe.mockImplementation((callback) => {
-    onStatus = callback;
-    return channel;
-  });
-  channel.track.mockResolvedValue("ok");
-  channel.send.mockResolvedValue("ok");
 });
 
 afterEach(async () => {
@@ -98,6 +120,7 @@ describe("guestSearchChannel", () => {
   it("joins the private channel of the session with the token already set", async () => {
     await guestSearchChannel.start("abc");
 
+    const [client] = clients;
     expect(client.channel).toHaveBeenCalledExactlyOnceWith("session-search-abc", {
       config: {
         private: true,
@@ -105,104 +128,137 @@ describe("guestSearchChannel", () => {
         presence: { key: "host", enabled: true },
       },
     });
-    expect(channel.on).toHaveBeenCalledWith(
+    expect(channels[0].on).toHaveBeenCalledWith(
       "broadcast",
       { event: "search_request" },
       expect.any(Function)
     );
     expect(client.realtime.setAuth).toHaveBeenCalledExactlyOnceWith("token-1");
     expect(client.realtime.setAuth.mock.invocationCallOrder[0]).toBeLessThan(
-      channel.subscribe.mock.invocationCallOrder[0]
+      channels[0].subscribe.mock.invocationCallOrder[0]
     );
   });
 
   it("tracks presence on every join", async () => {
     await guestSearchChannel.start("abc");
-    expect(channel.track).not.toHaveBeenCalled();
+    expect(channels[0].track).not.toHaveBeenCalled();
 
-    onStatus("SUBSCRIBED");
-    onStatus("CHANNEL_ERROR");
-    onStatus("SUBSCRIBED");
+    channels[0].onStatus("SUBSCRIBED");
+    channels[0].onStatus("CHANNEL_ERROR");
+    channels[0].onStatus("SUBSCRIBED");
 
-    expect(channel.track).toHaveBeenCalledTimes(2);
-    expect(channel.track).toHaveBeenCalledWith({ role: "host", protocol: 1 });
+    expect(channels[0].track).toHaveBeenCalledTimes(2);
+    expect(channels[0].track).toHaveBeenCalledWith({ role: "host", protocol: 1 });
   });
 
   it("does nothing when the same session is started again", async () => {
     await guestSearchChannel.start("abc");
     await guestSearchChannel.start("abc");
 
-    expect(client.channel).toHaveBeenCalledTimes(1);
-    expect(client.removeChannel).not.toHaveBeenCalled();
+    expect(joinedTopics()).toEqual(["session-search-abc"]);
+    expect(clients[0].removeChannel).not.toHaveBeenCalled();
   });
 
   it("leaves the old channel when another session is started", async () => {
     await guestSearchChannel.start("abc");
     await guestSearchChannel.start("def");
 
-    expect(client.removeChannel).toHaveBeenCalledExactlyOnceWith(channel);
-    expect(client.channel).toHaveBeenLastCalledWith("session-search-def", expect.anything());
+    expect(clients[0].removeChannel).toHaveBeenCalledExactlyOnceWith(channels[0]);
+    expect(clients[0].realtime.disconnect).toHaveBeenCalledTimes(1);
+    expect(joinedTopics()).toEqual(["session-search-abc", "session-search-def"]);
+    expect(clients[1].removeChannel).not.toHaveBeenCalled();
   });
 
   it("answers a search request", async () => {
     await guestSearchChannel.start("abc");
 
-    onRequest({ payload: request });
+    channels[0].onRequest({ payload: request });
     await flush();
 
-    expect(channel.send).toHaveBeenCalledExactlyOnceWith({
+    expect(channels[0].send).toHaveBeenCalledExactlyOnceWith({
       type: "broadcast",
       event: "search_response",
       payload: { requestId: "r1", results: [] },
     });
   });
 
-  it("sends nothing when stopped while the search runs", async () => {
+  it("uses the other configured search method", async () => {
+    mocks.getSearchMethod.mockResolvedValue("ytdlp");
+    await guestSearchChannel.start("abc");
+
+    channels[0].onRequest({ payload: request });
+    await flush();
+
+    expect(mocks.search).toHaveBeenCalledExactlyOnceWith("abba", 10);
+    expect(mocks.apiSearch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["stopped", () => guestSearchChannel.stop()],
+    ["replaced", () => guestSearchChannel.start("def")],
+    ["signed out", () => emit("user-logged-out")],
+  ])("sends nothing when %s while the search runs", async (_name, interrupt) => {
     let finish: () => void = () => {};
     mocks.apiSearch.mockImplementation(
       () => new Promise((resolve) => (finish = () => resolve([])))
     );
     await guestSearchChannel.start("abc");
-    onRequest({ payload: request });
+    channels[0].onRequest({ payload: request });
     await flush();
     expect(mocks.apiSearch).toHaveBeenCalled();
 
-    await guestSearchChannel.stop();
+    await interrupt();
     finish();
     await flush();
 
-    expect(channel.send).not.toHaveBeenCalled();
+    for (const channel of channels) {
+      expect(channel.send).not.toHaveBeenCalled();
+    }
   });
 
   it("survives a failed send", async () => {
-    channel.send.mockRejectedValue(new Error("socket gone"));
     await guestSearchChannel.start("abc");
+    channels[0].send.mockRejectedValue(new Error("socket gone"));
 
-    onRequest({ payload: request });
+    channels[0].onRequest({ payload: request });
     await flush();
 
-    expect(channel.send).toHaveBeenCalled();
+    expect(warnings()).toEqual([]);
+    expect(channels[0].send).toHaveBeenCalled();
   });
 
-  it("passes the refreshed token to Realtime", async () => {
-    await guestSearchChannel.start("abc");
-    mocks.getTokens.mockResolvedValue({ access_token: "token-2" });
+  it.each(["tokens-refreshed", "user-logged-in"] as const)(
+    "only passes the token to Realtime on %s while joined",
+    async (signal) => {
+      await guestSearchChannel.start("abc");
+      mocks.getTokens.mockResolvedValue({ access_token: "token-2" });
 
+      await emit(signal);
+
+      expect(clients[0].realtime.setAuth).toHaveBeenLastCalledWith("token-2");
+      expect(joinedTopics()).toHaveLength(1);
+    }
+  );
+
+  it("joins once when both sign-in signals arrive together", async () => {
+    mocks.getTokens.mockResolvedValueOnce(null);
+    await guestSearchChannel.start("abc");
+
+    signals.get("app:user-logged-in")?.();
     signals.get("app:tokens-refreshed")?.();
     await flush();
 
-    expect(client.realtime.setAuth).toHaveBeenLastCalledWith("token-2");
-    expect(client.channel).toHaveBeenCalledTimes(1);
+    expect(joinedTopics()).toEqual(["session-search-abc"]);
   });
 
   it("joins again after a token refresh when the channel was closed", async () => {
     await guestSearchChannel.start("abc");
-    onStatus("CLOSED");
+    channels[0].onStatus("CLOSED");
 
-    signals.get("app:tokens-refreshed")?.();
-    await flush();
+    await emit("tokens-refreshed");
 
-    expect(client.channel).toHaveBeenCalledTimes(2);
+    expect(joinedTopics()).toEqual(["session-search-abc", "session-search-abc"]);
+    expect(clients[0].realtime.disconnect).toHaveBeenCalled();
   });
 
   it("removes the channel and the listeners on stop", async () => {
@@ -211,18 +267,50 @@ describe("guestSearchChannel", () => {
     await guestSearchChannel.stop();
     await guestSearchChannel.stop();
 
-    expect(client.removeChannel).toHaveBeenCalledExactlyOnceWith(channel);
-    expect(client.realtime.disconnect).toHaveBeenCalledTimes(1);
-    expect(unlisten).toHaveBeenCalledTimes(2);
+    expect(clients[0].removeChannel).toHaveBeenCalledExactlyOnceWith(channels[0]);
+    expect(clients[0].realtime.disconnect).toHaveBeenCalledTimes(1);
+    expect(unlisten).toHaveBeenCalledTimes(3);
   });
 
-  it("stops when the user signs out", async () => {
+  it.each(["tokens-refreshed", "user-logged-in"] as const)(
+    "leaves on sign-out and joins again on %s",
+    async (signal) => {
+      await guestSearchChannel.start("abc");
+      mocks.getTokens.mockResolvedValue(null);
+
+      await emit("user-logged-out");
+
+      expect(clients[0].removeChannel).toHaveBeenCalledExactlyOnceWith(channels[0]);
+      expect(clients[0].realtime.disconnect).toHaveBeenCalled();
+      expect(unlisten).not.toHaveBeenCalled();
+      channels[0].onRequest({ payload: request });
+      await flush();
+      expect(mocks.apiSearch).not.toHaveBeenCalled();
+
+      mocks.getTokens.mockResolvedValue({ access_token: "token-2" });
+      await emit(signal);
+
+      expect(joinedTopics()).toEqual(["session-search-abc", "session-search-abc"]);
+      expect(clients.at(-1)?.realtime.setAuth).toHaveBeenCalledWith("token-2");
+      channels[1].onStatus("SUBSCRIBED");
+      channels[1].onRequest({ payload: request });
+      await flush();
+      expect(channels[1].track).toHaveBeenCalledTimes(1);
+      expect(channels[1].send).toHaveBeenCalledTimes(1);
+      expect(channels[0].send).not.toHaveBeenCalled();
+    }
+  );
+
+  it("leaves when a token refresh ends without tokens, and warns once", async () => {
     await guestSearchChannel.start("abc");
+    mocks.getTokens.mockResolvedValue(null);
 
-    signals.get("app:user-logged-out")?.();
-    await flush();
+    await emit("tokens-refreshed");
+    await emit("tokens-refreshed");
 
-    expect(client.removeChannel).toHaveBeenCalledWith(channel);
+    expect(clients[0].removeChannel).toHaveBeenCalledExactlyOnceWith(channels[0]);
+    expect(joinedTopics()).toHaveLength(1);
+    expect(warnings()).toEqual(["No access token, guest search relay is waiting for sign-in"]);
   });
 
   it("does not join when stopped while still starting", async () => {
@@ -235,26 +323,82 @@ describe("guestSearchChannel", () => {
     resolveTokens({ access_token: "token-1" });
     await starting;
 
-    expect(client.channel).not.toHaveBeenCalled();
-    expect(unlisten).toHaveBeenCalledTimes(2);
+    expect(joinedTopics()).toEqual([]);
+    expect(unlisten).toHaveBeenCalledTimes(3);
   });
 
-  it("does not throw on a refused join", async () => {
+  it("keeps the relay after a refused join and logs each reason", async () => {
     await guestSearchChannel.start("abc");
+    const [channel] = channels;
 
-    expect(() => onStatus("CHANNEL_ERROR", new Error("Unauthorized"))).not.toThrow();
-    expect(() => onStatus("TIMED_OUT")).not.toThrow();
+    channel.onStatus("CHANNEL_ERROR");
+    channel.onStatus("CHANNEL_ERROR", new Error("Unauthorized"));
+    channel.onStatus("CHANNEL_ERROR", new Error("Unauthorized"));
+    channel.onStatus("CHANNEL_ERROR", new Error("No policy"));
+    channel.onStatus("TIMED_OUT");
+    await flush();
+
+    expect(warnings()).toEqual([
+      "Guest search channel CHANNEL_ERROR",
+      "Guest search channel CHANNEL_ERROR: Unauthorized",
+      "Guest search channel CHANNEL_ERROR: No policy",
+      "Guest search channel TIMED_OUT",
+    ]);
+    expect(clients[0].removeChannel).not.toHaveBeenCalled();
+    expect(clients[0].realtime.disconnect).not.toHaveBeenCalled();
+
+    channel.onStatus("SUBSCRIBED");
+    channel.onRequest({ payload: request });
+    await flush();
+
+    expect(channel.track).toHaveBeenCalledTimes(1);
+    expect(channel.send).toHaveBeenCalledTimes(1);
   });
 
-  it("does not subscribe without tokens, and can be started later", async () => {
-    mocks.getTokens.mockResolvedValueOnce(null);
-
+  it("waits for sign-in when there is no token at start", async () => {
+    mocks.getTokens.mockResolvedValue(null);
     await guestSearchChannel.start("abc");
-    expect(client.channel).not.toHaveBeenCalled();
-    expect(client.realtime.setAuth).not.toHaveBeenCalled();
+    expect(joinedTopics()).toEqual([]);
 
+    mocks.getTokens.mockResolvedValue({ access_token: "token-1" });
+    await emit("user-logged-in");
+
+    expect(joinedTopics()).toEqual(["session-search-abc"]);
+  });
+
+  it.each([
+    ["a sign-out", () => emit("user-logged-out")],
+    [
+      "a lost sign-in",
+      async () => {
+        mocks.getTokens.mockResolvedValue(null);
+        await emit("tokens-refreshed");
+      },
+    ],
+  ])("no longer joins when stopped after %s", async (_name, lose) => {
     await guestSearchChannel.start("abc");
-    expect(client.channel).toHaveBeenCalledTimes(1);
+    await lose();
+
+    await guestSearchChannel.stop();
+    mocks.getTokens.mockResolvedValue({ access_token: "token-1" });
+    await emit("user-logged-in");
+    await emit("tokens-refreshed");
+
+    expect(unlisten).toHaveBeenCalledTimes(3);
+    expect(joinedTopics()).toHaveLength(1);
+  });
+
+  it("no longer joins when stopped while waiting for the first sign-in", async () => {
+    mocks.getTokens.mockResolvedValue(null);
+    await guestSearchChannel.start("abc");
+
+    await guestSearchChannel.stop();
+    mocks.getTokens.mockResolvedValue({ access_token: "token-1" });
+    await emit("user-logged-in");
+    await emit("tokens-refreshed");
+
+    expect(unlisten).toHaveBeenCalledTimes(3);
+    expect(joinedTopics()).toEqual([]);
   });
 
   it("does nothing without Supabase configuration", async () => {
@@ -265,12 +409,38 @@ describe("guestSearchChannel", () => {
     expect(mocks.createRealtimeClient).not.toHaveBeenCalled();
   });
 
-  it("never throws from start or stop", async () => {
-    client.realtime.setAuth.mockRejectedValueOnce(new Error("boom"));
+  it("stays dormant after a failed join and tries again", async () => {
+    mocks.getTokens.mockRejectedValueOnce({ type: "Keychain", message: "locked" });
     await expect(guestSearchChannel.start("abc")).resolves.toBeUndefined();
+    expect(joinedTopics()).toEqual([]);
 
-    await guestSearchChannel.start("def");
-    client.removeChannel.mockRejectedValueOnce(new Error("boom"));
+    mocks.createRealtimeClient.mockImplementationOnce(() => {
+      const client = fakeClient();
+      client.realtime.setAuth.mockRejectedValue(new Error("boom"));
+      clients.push(client);
+      return client;
+    });
+    await emit("tokens-refreshed");
+    expect(joinedTopics()).toEqual([]);
+    expect(clients.at(-1)?.realtime.disconnect).toHaveBeenCalled();
+
+    await emit("tokens-refreshed");
+    expect(joinedTopics()).toEqual(["session-search-abc"]);
+  });
+
+  it.each([
+    ["rejects", () => Promise.reject(new Error("boom"))],
+    ["answers with an error", () => Promise.resolve("error")],
+  ])("disconnects when leaving %s", async (_name, leave) => {
+    await guestSearchChannel.start("abc");
+    clients[0].removeChannel.mockImplementation(leave);
+    clients[0].realtime.disconnect.mockImplementation(() => {
+      throw new Error("boom");
+    });
+
     await expect(guestSearchChannel.stop()).resolves.toBeUndefined();
+
+    expect(clients[0].realtime.disconnect).toHaveBeenCalled();
+    expect(warnings()).toContainEqual(expect.stringContaining("Failed to leave"));
   });
 });
