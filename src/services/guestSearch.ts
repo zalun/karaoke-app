@@ -91,6 +91,22 @@ function toGuestResult(result: SearchResult): GuestSearchResult {
   };
 }
 
+/** Rejects when the work has not settled in time, so nothing waits on it forever. */
+async function withTimeout<T>(work: Promise<T>, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`${what} timed out after ${GUEST_SEARCH_TIMEOUT_MS} ms`)),
+      GUEST_SEARCH_TIMEOUT_MS
+    );
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** One handler per hosted session: the limits live in it. */
 export function createGuestSearchHandler(deps: GuestSearchDeps): {
   handle(payload: unknown): Promise<GuestSearchResponse | null>;
@@ -104,22 +120,6 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
   let methodRead: Promise<SearchMethod> | null = null;
   let warnedUnanswerable = false;
   let warnedNoMethod = false;
-
-  /** Rejects when the work has not settled in time, so nothing waits on it forever. */
-  async function withTimeout<T>(work: Promise<T>, what: string): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`${what} timed out after ${GUEST_SEARCH_TIMEOUT_MS} ms`)),
-        GUEST_SEARCH_TIMEOUT_MS
-      );
-    });
-    try {
-      return await Promise.race([work, timeout]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
 
   /** Requests that arrive together share one read. */
   function readMethod(): Promise<SearchMethod> {
@@ -262,11 +262,11 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
 
   /** Warns once: the payloads come from the network and could flood the log. */
   function drop(): null {
-    if (!warnedUnanswerable) {
+    if (warnedUnanswerable) {
+      log.debug("Dropped another search request that cannot be answered");
+    } else {
       warnedUnanswerable = true;
       log.warn("Dropped a search request that cannot be answered (no usable requestId)");
-    } else {
-      log.debug("Dropped another search request that cannot be answered");
     }
     return null;
   }

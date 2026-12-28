@@ -40,12 +40,17 @@ interface Relay {
 // The running relay. Work that outlives it compares against this and gives up.
 let current: Relay | null = null;
 
+/** False once the relay was stopped or replaced, or has left this channel. */
+function isLive(relay: Relay, channel: RealtimeChannel): boolean {
+  return current === relay && relay.channel === channel;
+}
+
 async function onRequest(relay: Relay, channel: RealtimeChannel, payload: unknown): Promise<void> {
   try {
-    if (current !== relay || relay.channel !== channel) return;
+    if (!isLive(relay, channel)) return;
     const response = await relay.handler.handle(payload);
     // The session may have been stopped or replaced, or the channel left, meanwhile
-    if (!response || current !== relay || relay.channel !== channel) return;
+    if (!response || !isLive(relay, channel)) return;
 
     const result = await channel.send({
       type: "broadcast",
@@ -79,7 +84,7 @@ function join(relay: Relay, client: SupabaseClient): void {
       void onRequest(relay, channel, payload);
     })
     .subscribe((status, err) => {
-      if (current !== relay || relay.channel !== channel) return;
+      if (!isLive(relay, channel)) return;
       const state: string = status;
 
       if (state === "SUBSCRIBED") {
