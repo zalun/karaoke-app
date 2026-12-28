@@ -17,7 +17,7 @@ export function isSupabaseConfigured(): boolean {
 
 /**
  * Create a Supabase client without authentication.
- * Use this for anonymous operations only.
+ * Use this for anonymous operations, or through `createRealtimeClient`.
  */
 export function createAnonClient(): SupabaseClient {
   if (!isSupabaseConfigured()) {
@@ -30,6 +30,15 @@ export function createAnonClient(): SupabaseClient {
       persistSession: false,
     },
   });
+}
+
+/**
+ * Create a client for a Realtime connection. The caller passes the access token
+ * to `realtime.setAuth`: `auth.setSession` would refresh an expired token itself
+ * and so rotate the refresh token behind the keychain's back.
+ */
+export function createRealtimeClient(): SupabaseClient {
+  return createAnonClient();
 }
 
 /**

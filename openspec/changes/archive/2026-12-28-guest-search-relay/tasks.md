@@ -1,0 +1,4 @@
+- [x] Handler `src/services/guestSearch.ts` with unit tests
+- [x] Channel `src/services/guestSearchChannel.ts` with unit tests
+- [x] Wire start/stop into `sessionStore.ts`
+- [x] `just check`, `just test`

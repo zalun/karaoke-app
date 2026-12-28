@@ -8,7 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- While you host a session, the app answers your guests' song searches with the search method you set in Settings (#278). Guests get this once the website sends their searches to the app; until then nothing changes for them
+
 ### Fixed
+- The app no longer writes your YouTube API key to its log. It did so, inside the request address, after a search failed because of the network
 - When a hosted session expires, the app stops showing it as hosted and you can host again (#213)
 - macOS: after "Install & restart", the app opens in front of other windows (#272). This takes effect from the update after the one that brings this fix
 

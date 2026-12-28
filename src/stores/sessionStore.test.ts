@@ -97,6 +97,14 @@ vi.mock("../services/auth", () => ({
   },
 }));
 
+// Mock the guest search relay
+vi.mock("../services/guestSearchChannel", () => ({
+  guestSearchChannel: {
+    start: vi.fn().mockResolvedValue(undefined),
+    stop: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
 // Mock queueStore
 vi.mock("./queueStore", () => ({
   useQueueStore: {
@@ -182,6 +190,7 @@ function createMockQueueState(overrides?: {
 // Import mocked modules
 import { sessionService, hostedSessionService, persistSessionId, getPersistedSessionId, clearPersistedSessionId } from "../services";
 import { authService } from "../services/auth";
+import { guestSearchChannel } from "../services/guestSearchChannel";
 import { useQueueStore, flushPendingOperations } from "./queueStore";
 import { notify } from "./notificationStore";
 import { useAuthStore } from "./authStore";
@@ -667,6 +676,27 @@ describe("sessionStore - Session Lifecycle", () => {
       await useSessionStore.getState().endSession();
 
       expect(mockResetState).toHaveBeenCalled();
+    });
+
+    it("should stop the guest search relay of a hosted session", async () => {
+      useSessionStore.setState({
+        session: mockSession,
+        hostedSession: {
+          id: "session-123",
+          sessionCode: "HK-TEST-1234",
+          joinUrl: "https://homekaraoke.app/join/HK-TEST-1234",
+          qrCodeUrl: "https://example.com/qr",
+          status: "active",
+          stats: { pendingRequests: 0, approvedRequests: 0, totalGuests: 0 },
+          guestsMustSignIn: false,
+        },
+      });
+      vi.mocked(sessionService.endSession).mockResolvedValue();
+      vi.mocked(useQueueStore.getState).mockReturnValue(createMockQueueState());
+
+      await useSessionStore.getState().endSession();
+
+      expect(guestSearchChannel.stop).toHaveBeenCalled();
     });
 
     it("should emit SESSION_ENDED signal after session ends", async () => {
@@ -1320,6 +1350,7 @@ describe("sessionStore - Hosted Session Restoration", () => {
       // Should verify with backend and restore
       expect(hostedSessionService.getSession).toHaveBeenCalledWith("valid-access-token", "session-123");
       expect(useSessionStore.getState().hostedSession).toEqual(mockHostedSession);
+      expect(guestSearchChannel.start).toHaveBeenCalledExactlyOnceWith("session-123");
     });
 
     it("should restore the 'Guests must sign in' setting the website reports", async () => {
@@ -2268,6 +2299,7 @@ describe("sessionStore - Host Session", () => {
         "Test Session"
       );
       expect(persistSessionId).toHaveBeenCalledWith("new-session-123");
+      expect(guestSearchChannel.start).toHaveBeenCalledExactlyOnceWith("new-session-123");
       expect(useSessionStore.getState().hostedSession).toEqual(mockCreatedSession);
     });
 
@@ -2625,6 +2657,7 @@ describe("sessionStore - Host Session", () => {
 
       // Verify clearPersistedSessionId is called before endHostedSession
       expect(callOrder).toEqual(["clearPersistedSessionId", "endHostedSession"]);
+      expect(guestSearchChannel.stop).toHaveBeenCalled();
     });
 
     it("should clear persisted session ID even if API call fails", async () => {
@@ -2640,6 +2673,7 @@ describe("sessionStore - Host Session", () => {
       expect(clearPersistedSessionId).toHaveBeenCalled();
       // Local state should still be cleared
       expect(useSessionStore.getState().hostedSession).toBeNull();
+      expect(guestSearchChannel.stop).toHaveBeenCalled();
     });
 
     it("should clear polling interval on stop", async () => {
@@ -3108,6 +3142,7 @@ describe("sessionStore - Host Session", () => {
         const state = useSessionStore.getState();
         expect(state.hostedSession).toBeNull();
         expect(state.showHostModal).toBe(false);
+        expect(guestSearchChannel.stop).toHaveBeenCalled();
         expect(state._hostedSessionPollInterval).toBeNull();
         expect(clearIntervalSpy).toHaveBeenCalledWith(pollInterval);
         expect(state.session?.hosted_session_status).toBe("ended");
@@ -3128,6 +3163,7 @@ describe("sessionStore - Host Session", () => {
         await useSessionStore.getState().refreshHostedSession();
 
         expect(useSessionStore.getState().hostedSession?.id).toBe("session-123");
+        expect(guestSearchChannel.stop).not.toHaveBeenCalled();
         expect(sessionService.updateHostedSessionStatus).not.toHaveBeenCalled();
       });
 
@@ -3162,6 +3198,7 @@ describe("sessionStore - Host Session", () => {
         await useSessionStore.getState().refreshHostedSession();
 
         expect(useSessionStore.getState().hostedSession).toEqual(newHostedSession);
+        expect(guestSearchChannel.stop).not.toHaveBeenCalled();
         expect(sessionService.updateHostedSessionStatus).not.toHaveBeenCalled();
       });
 

@@ -17,6 +17,7 @@ import {
 } from "../services";
 import type { SongRequest } from "../types";
 import { authService, type User } from "../services/auth";
+import { guestSearchChannel } from "../services/guestSearchChannel";
 import { getNextSingerColor } from "../constants";
 import { useQueueStore, flushPendingOperations } from "./queueStore";
 import { notify } from "./notificationStore";
@@ -308,6 +309,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       await flushPendingOperations();
       await sessionService.endSession();
       set({ session: null, isLoading: false, singers: [], activeSingerId: null, queueSingerAssignments: new Map(), hostedSession: null, showHostModal: false });
+      void guestSearchChannel.stop();
       // Clear pending singer creations to prevent memory leak
       pendingSingerCreations.clear();
       // Reset queue store (data already archived in DB)
@@ -854,6 +856,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         _hostedSessionPollInterval: pollInterval,
         previousPendingCount: hostedSession.stats.pendingRequests,
       });
+      // Fire-and-forget: hosting does not depend on the guest search relay
+      void guestSearchChannel.start(hostedSession.id);
 
       log.info(`Hosted session started: ${hostedSession.sessionCode}`);
       // Emit signal for other stores/components that depend on hosting start
@@ -917,6 +921,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (_hostedSessionPollInterval) {
         clearInterval(_hostedSessionPollInterval);
       }
+      void guestSearchChannel.stop();
 
       // Update local session state to reflect ended status
       // while preserving hosted_session_id and hosted_by_user_id
@@ -1055,6 +1060,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (_hostedSessionPollInterval) {
       clearInterval(_hostedSessionPollInterval);
     }
+    void guestSearchChannel.stop();
     const endedSession =
       markEnded && session?.hosted_session_id === hostedSessionId ? session : null;
     set({
@@ -1211,6 +1217,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         _hostedSessionPollInterval: pollInterval,
         previousPendingCount: restoredSession.stats.pendingRequests,
       });
+      void guestSearchChannel.start(restoredSession.id);
 
       log.info(`Restored hosted session: ${restoredSession.sessionCode}`);
       notify("success", "Reconnected to hosted session");
