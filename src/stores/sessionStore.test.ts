@@ -97,6 +97,14 @@ vi.mock("../services/auth", () => ({
   },
 }));
 
+// Mock the guest search relay
+vi.mock("../services/guestSearchChannel", () => ({
+  guestSearchChannel: {
+    start: vi.fn().mockResolvedValue(undefined),
+    stop: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
 // Mock queueStore
 vi.mock("./queueStore", () => ({
   useQueueStore: {
@@ -182,6 +190,7 @@ function createMockQueueState(overrides?: {
 // Import mocked modules
 import { sessionService, hostedSessionService, persistSessionId, getPersistedSessionId, clearPersistedSessionId } from "../services";
 import { authService } from "../services/auth";
+import { guestSearchChannel } from "../services/guestSearchChannel";
 import { useQueueStore, flushPendingOperations } from "./queueStore";
 import { notify } from "./notificationStore";
 import { useAuthStore } from "./authStore";
@@ -1320,6 +1329,7 @@ describe("sessionStore - Hosted Session Restoration", () => {
       // Should verify with backend and restore
       expect(hostedSessionService.getSession).toHaveBeenCalledWith("valid-access-token", "session-123");
       expect(useSessionStore.getState().hostedSession).toEqual(mockHostedSession);
+      expect(guestSearchChannel.start).toHaveBeenCalledExactlyOnceWith("session-123");
     });
 
     it("should restore the 'Guests must sign in' setting the website reports", async () => {
@@ -2268,6 +2278,7 @@ describe("sessionStore - Host Session", () => {
         "Test Session"
       );
       expect(persistSessionId).toHaveBeenCalledWith("new-session-123");
+      expect(guestSearchChannel.start).toHaveBeenCalledExactlyOnceWith("new-session-123");
       expect(useSessionStore.getState().hostedSession).toEqual(mockCreatedSession);
     });
 
@@ -2625,6 +2636,7 @@ describe("sessionStore - Host Session", () => {
 
       // Verify clearPersistedSessionId is called before endHostedSession
       expect(callOrder).toEqual(["clearPersistedSessionId", "endHostedSession"]);
+      expect(guestSearchChannel.stop).toHaveBeenCalled();
     });
 
     it("should clear persisted session ID even if API call fails", async () => {
@@ -3108,6 +3120,7 @@ describe("sessionStore - Host Session", () => {
         const state = useSessionStore.getState();
         expect(state.hostedSession).toBeNull();
         expect(state.showHostModal).toBe(false);
+        expect(guestSearchChannel.stop).toHaveBeenCalled();
         expect(state._hostedSessionPollInterval).toBeNull();
         expect(clearIntervalSpy).toHaveBeenCalledWith(pollInterval);
         expect(state.session?.hosted_session_status).toBe("ended");
@@ -3128,6 +3141,7 @@ describe("sessionStore - Host Session", () => {
         await useSessionStore.getState().refreshHostedSession();
 
         expect(useSessionStore.getState().hostedSession?.id).toBe("session-123");
+        expect(guestSearchChannel.stop).not.toHaveBeenCalled();
         expect(sessionService.updateHostedSessionStatus).not.toHaveBeenCalled();
       });
 
@@ -3162,6 +3176,7 @@ describe("sessionStore - Host Session", () => {
         await useSessionStore.getState().refreshHostedSession();
 
         expect(useSessionStore.getState().hostedSession).toEqual(newHostedSession);
+        expect(guestSearchChannel.stop).not.toHaveBeenCalled();
         expect(sessionService.updateHostedSessionStatus).not.toHaveBeenCalled();
       });
 

@@ -1,0 +1,230 @@
+/**
+ * Answers the song searches that guests of a hosted session relay through the app.
+ * The transport lives in guestSearchChannel.ts; everything here is injected.
+ */
+
+import { createLogger } from "./logger";
+import type { SearchMethod } from "./youtube";
+import type { SearchResult } from "../types";
+
+const log = createLogger("GuestSearch");
+
+export const GUEST_SEARCH_PROTOCOL = 1;
+export const GUEST_SEARCH_REQUEST_EVENT = "search_request";
+export const GUEST_SEARCH_RESPONSE_EVENT = "search_response";
+
+export const GUEST_SEARCH_WINDOW_MS = 60 * 1000;
+export const GUEST_SEARCH_PER_GUEST_LIMIT = 10;
+export const GUEST_SEARCH_PER_SESSION_LIMIT = 60;
+export const GUEST_SEARCH_MAX_CONCURRENT = 4;
+export const GUEST_SEARCH_MAX_RESULTS = 10;
+export const GUEST_SEARCH_MAX_QUERY_LENGTH = 200;
+export const GUEST_SEARCH_MAX_ID_LENGTH = 64;
+
+export function guestSearchTopic(hostedSessionId: string): string {
+  return `session-search-${hostedSessionId}`;
+}
+
+export interface GuestSearchResult {
+  youtube_id: string;
+  title: string;
+  artist: string;
+  duration_seconds: number;
+  thumbnail_url: string;
+}
+
+export type GuestSearchErrorCode =
+  | "INVALID_REQUEST"
+  | "NO_SEARCH_METHOD"
+  | "RATE_LIMITED"
+  | "SEARCH_FAILED";
+
+export type GuestSearchResponse =
+  | { requestId: string; results: GuestSearchResult[] }
+  | { requestId: string; error: { code: GuestSearchErrorCode; message: string; retryAfter?: number } };
+
+export interface GuestSearchDeps {
+  getSearchMethod(): Promise<SearchMethod>;
+  search(query: string, maxResults: number): Promise<SearchResult[]>;
+  apiSearch(query: string, maxResults: number): Promise<SearchResult[]>;
+  now?: () => number;
+}
+
+const ERROR_MESSAGES: Record<GuestSearchErrorCode, string> = {
+  INVALID_REQUEST: "Invalid search request",
+  NO_SEARCH_METHOD: "The host has no search method configured",
+  RATE_LIMITED: "Too many searches, try again shortly",
+  SEARCH_FAILED: "Search failed",
+};
+
+function isId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= GUEST_SEARCH_MAX_ID_LENGTH;
+}
+
+function toGuestResult(result: SearchResult): GuestSearchResult {
+  return {
+    youtube_id: result.id,
+    title: result.title,
+    // Same cleanup as the website does for its own results
+    artist: (result.channel ?? "")
+      .trim()
+      .replace(/ - Topic$/i, "")
+      .replace(/VEVO$/i, "")
+      .trim(),
+    duration_seconds: Math.round(result.duration ?? 0),
+    thumbnail_url: result.thumbnail || `https://i.ytimg.com/vi/${result.id}/mqdefault.jpg`,
+  };
+}
+
+/** One handler per hosted session: the limits live in it. */
+export function createGuestSearchHandler(deps: GuestSearchDeps): {
+  handle(payload: unknown): Promise<GuestSearchResponse | null>;
+} {
+  const now = deps.now ?? Date.now;
+  const inFlight = new Set<string>();
+  // Timestamps of accepted searches, oldest first
+  const guestSearches = new Map<string, number[]>();
+  let sessionSearches: number[] = [];
+  let running = 0;
+
+  let methodRead: Promise<SearchMethod> | null = null;
+
+  /** Requests that arrive together share one read. */
+  function readMethod(): Promise<SearchMethod> {
+    methodRead ??= deps.getSearchMethod().finally(() => {
+      methodRead = null;
+    });
+    return methodRead;
+  }
+
+  /** Seconds the guest has to wait, or null when a search may start now. */
+  function waitFor(guestId: string): number | null {
+    const time = now();
+    const recent = (times: number[]) => times.filter((t) => time - t < GUEST_SEARCH_WINDOW_MS);
+    sessionSearches = recent(sessionSearches);
+    for (const [id, times] of guestSearches) {
+      const kept = recent(times);
+      if (kept.length > 0) {
+        guestSearches.set(id, kept);
+      } else {
+        guestSearches.delete(id);
+      }
+    }
+
+    const own = guestSearches.get(guestId) ?? [];
+    const waits: number[] = [];
+    if (own.length >= GUEST_SEARCH_PER_GUEST_LIMIT) {
+      waits.push(own[0] + GUEST_SEARCH_WINDOW_MS - time);
+    }
+    if (sessionSearches.length >= GUEST_SEARCH_PER_SESSION_LIMIT) {
+      waits.push(sessionSearches[0] + GUEST_SEARCH_WINDOW_MS - time);
+    }
+    if (running >= GUEST_SEARCH_MAX_CONCURRENT) {
+      waits.push(1000);
+    }
+    if (waits.length > 0) {
+      return Math.max(1, Math.ceil(Math.max(...waits) / 1000));
+    }
+    return null;
+  }
+
+  function record(guestId: string): void {
+    const time = now();
+    guestSearches.set(guestId, [...(guestSearches.get(guestId) ?? []), time]);
+    sessionSearches.push(time);
+  }
+
+  function failure(
+    requestId: string,
+    code: GuestSearchErrorCode,
+    retryAfter?: number
+  ): GuestSearchResponse {
+    return {
+      requestId,
+      error: { code, message: ERROR_MESSAGES[code], ...(retryAfter !== undefined && { retryAfter }) },
+    };
+  }
+
+  async function answer(
+    requestId: string,
+    request: Record<string, unknown>
+  ): Promise<GuestSearchResponse> {
+    const { guestId, query, maxResults } = request;
+    const trimmed = typeof query === "string" ? query.trim() : "";
+    if (!isId(guestId) || !trimmed || trimmed.length > GUEST_SEARCH_MAX_QUERY_LENGTH) {
+      log.debug("Refused an invalid search request");
+      return failure(requestId, "INVALID_REQUEST");
+    }
+
+    const limit =
+      typeof maxResults === "number" && Number.isInteger(maxResults)
+        ? Math.min(GUEST_SEARCH_MAX_RESULTS, Math.max(1, maxResults))
+        : GUEST_SEARCH_MAX_RESULTS;
+
+    const startedAt = now();
+    let method: SearchMethod | "unknown" = "unknown";
+    // The guest id comes from the network: quote it so it cannot forge log lines
+    const describe = (outcome: string) =>
+      `Search guest=${JSON.stringify(guestId)} queryLength=${trimmed.length} method=${method} ${outcome} ms=${now() - startedAt}`;
+
+    const refuse = (retryAfter: number) => {
+      log.debug(describe("error=RATE_LIMITED"));
+      return failure(requestId, "RATE_LIMITED", retryAfter);
+    };
+
+    try {
+      // Reading the method is not free, so a request over a limit stops before it
+      const earlyWait = waitFor(guestId);
+      if (earlyWait !== null) return refuse(earlyWait);
+
+      method = await readMethod();
+      if (method === "none") {
+        log.info(describe("error=NO_SEARCH_METHOD"));
+        return failure(requestId, "NO_SEARCH_METHOD");
+      }
+
+      // Checked again and recorded with no await between: others ran meanwhile
+      const retryAfter = waitFor(guestId);
+      if (retryAfter !== null) return refuse(retryAfter);
+      record(guestId);
+      running++;
+      try {
+        const found =
+          method === "api"
+            ? await deps.apiSearch(trimmed, limit)
+            : await deps.search(trimmed, limit);
+        const results = found
+          .filter((result) => result.id)
+          .slice(0, limit)
+          .map(toGuestResult);
+        log.info(describe(`results=${results.length}`));
+        return { requestId, results };
+      } finally {
+        running--;
+      }
+    } catch (error) {
+      log.error(`${describe("error=SEARCH_FAILED")}:`, error);
+      return failure(requestId, "SEARCH_FAILED");
+    }
+  }
+
+  return {
+    async handle(payload: unknown): Promise<GuestSearchResponse | null> {
+      if (typeof payload !== "object" || payload === null) {
+        return null;
+      }
+      const request = payload as Record<string, unknown>;
+      const { requestId } = request;
+      if (!isId(requestId) || inFlight.has(requestId)) {
+        return null;
+      }
+
+      inFlight.add(requestId);
+      try {
+        return await answer(requestId, request);
+      } finally {
+        inFlight.delete(requestId);
+      }
+    },
+  };
+}

@@ -13,7 +13,13 @@ export type {
 export { logger, createLogger } from "./logger";
 export { authService } from "./auth";
 export type { AuthTokens, User } from "./auth";
-export { createAnonClient, createAuthenticatedClient, isSupabaseConfigured } from "./supabase";
+export {
+  createAnonClient,
+  createAuthenticatedClient,
+  createRealtimeClient,
+  isSupabaseConfigured,
+} from "./supabase";
+export { guestSearchChannel } from "./guestSearchChannel";
 export { sessionService, HOSTED_SESSION_STATUS } from "./session";
 export type { Singer, Session, FavoriteVideo, SingerFavorite, HostedSessionStatus } from "./session";
 export { queueService } from "./queue";

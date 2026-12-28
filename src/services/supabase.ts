@@ -33,6 +33,15 @@ export function createAnonClient(): SupabaseClient {
 }
 
 /**
+ * Create a client for a Realtime connection. The caller passes the access token
+ * to `realtime.setAuth`: `auth.setSession` would refresh an expired token itself
+ * and so rotate the refresh token behind the keychain's back.
+ */
+export function createRealtimeClient(): SupabaseClient {
+  return createAnonClient();
+}
+
+/**
  * Create an authenticated Supabase client using the provided tokens.
  * The client will not auto-refresh tokens - the app handles refresh separately.
  */
