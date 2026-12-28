@@ -65,7 +65,7 @@ const ERROR_MESSAGES: Record<GuestSearchErrorCode, string> = {
 
 /** The message of an error for a log line: the logger writes an Error object as {}. */
 export function describeError(error: unknown): string {
-  // Tauri commands reject with plain objects such as { type, message }
+  // Some Tauri commands reject with plain objects such as { type, message }
   if (typeof error === "object" && error !== null && "message" in error) {
     return String(error.message);
   }
@@ -103,10 +103,27 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
   let running = 0;
   let methodRead: Promise<SearchMethod> | null = null;
   let warnedUnanswerable = false;
+  let warnedNoMethod = false;
+
+  /** Rejects when the work has not settled in time, so nothing waits on it forever. */
+  async function withTimeout<T>(work: Promise<T>, what: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${what} timed out after ${GUEST_SEARCH_TIMEOUT_MS} ms`)),
+        GUEST_SEARCH_TIMEOUT_MS
+      );
+    });
+    try {
+      return await Promise.race([work, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   /** Requests that arrive together share one read. */
   function readMethod(): Promise<SearchMethod> {
-    methodRead ??= deps.getSearchMethod().finally(() => {
+    methodRead ??= withTimeout(deps.getSearchMethod(), "Reading the search method").finally(() => {
       methodRead = null;
     });
     return methodRead;
@@ -157,24 +174,17 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
     limit: number
   ): Promise<GuestSearchResult[]> {
     running++;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       // A search that never settles must not keep its slot
-      const timeout = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`Search timed out after ${GUEST_SEARCH_TIMEOUT_MS} ms`)),
-          GUEST_SEARCH_TIMEOUT_MS
-        );
-      });
-      const searching =
-        method === "api" ? deps.apiSearch(query, limit) : deps.search(query, limit);
-      const found = await Promise.race([searching, timeout]);
+      const found = await withTimeout(
+        method === "api" ? deps.apiSearch(query, limit) : deps.search(query, limit),
+        "Search"
+      );
       return found
         .filter((result) => result.id)
         .slice(0, limit)
         .map(toGuestResult);
     } finally {
-      clearTimeout(timer);
       running--;
     }
   }
@@ -225,7 +235,13 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
 
       method = await readMethod();
       if (method === "none") {
-        log.info(describe("error=NO_SEARCH_METHOD"));
+        // Not counted against the limits, so only the first one is logged above debug
+        if (warnedNoMethod) {
+          log.debug(describe("error=NO_SEARCH_METHOD"));
+        } else {
+          warnedNoMethod = true;
+          log.warn(describe("error=NO_SEARCH_METHOD"));
+        }
         return failure(requestId, "NO_SEARCH_METHOD");
       }
 
@@ -247,6 +263,8 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
     if (!warnedUnanswerable) {
       warnedUnanswerable = true;
       log.warn("Dropped a search request that cannot be answered (no usable requestId)");
+    } else {
+      log.debug("Dropped another search request that cannot be answered");
     }
     return null;
   }

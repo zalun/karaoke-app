@@ -240,6 +240,21 @@ describe("guestSearchChannel", () => {
     }
   );
 
+  it("leaves the channel when signed out while still joining", async () => {
+    let resolveTokens: (tokens: unknown) => void = () => {};
+    mocks.getTokens.mockImplementationOnce(() => new Promise((resolve) => (resolveTokens = resolve)));
+    const starting = guestSearchChannel.start("abc");
+    await flush();
+
+    await emit("user-logged-out");
+    resolveTokens({ access_token: "token-1" });
+    await starting;
+    await flush();
+
+    expect(clients[0].removeChannel).toHaveBeenCalledExactlyOnceWith(channels[0]);
+    expect(clients[0].realtime.disconnect).toHaveBeenCalled();
+  });
+
   it("joins once when both sign-in signals arrive together", async () => {
     mocks.getTokens.mockResolvedValueOnce(null);
     await guestSearchChannel.start("abc");
@@ -336,6 +351,8 @@ describe("guestSearchChannel", () => {
     channel.onStatus("CHANNEL_ERROR", new Error("Unauthorized"));
     channel.onStatus("CHANNEL_ERROR", new Error("No policy"));
     channel.onStatus("TIMED_OUT");
+    // A server error arrives as its payload, without a message
+    channel.onStatus("CHANNEL_ERROR", {} as Error);
     await flush();
 
     expect(warnings()).toEqual([
@@ -343,6 +360,7 @@ describe("guestSearchChannel", () => {
       "Guest search channel CHANNEL_ERROR: Unauthorized",
       "Guest search channel CHANNEL_ERROR: No policy",
       "Guest search channel TIMED_OUT",
+      "Guest search channel CHANNEL_ERROR",
     ]);
     expect(clients[0].removeChannel).not.toHaveBeenCalled();
     expect(clients[0].realtime.disconnect).not.toHaveBeenCalled();

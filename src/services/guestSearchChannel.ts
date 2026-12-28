@@ -32,7 +32,7 @@ interface Relay {
   closed: boolean;
   // The wait for sign-in is logged, until the next join
   waiting: boolean;
-  // The joins and leaves, one after another
+  // The joins and leaves that signals ask for, one after another
   queue: Promise<void>;
   unlisten: UnlistenFn[];
 }
@@ -95,7 +95,8 @@ function join(relay: Relay, client: SupabaseClient): void {
         return;
       }
       relay.closed = state === "CLOSED";
-      const warning = `Guest search channel ${state}${err ? `: ${err.message}` : ""}`;
+      // A server error arrives as its payload, which may have no message
+      const warning = `Guest search channel ${state}${err?.message ? `: ${err.message}` : ""}`;
       if (warning !== lastWarning) {
         lastWarning = warning;
         log.warn(warning);
@@ -175,8 +176,9 @@ async function connect(relay: Relay): Promise<void> {
 }
 
 /**
- * Runs the joins and leaves of a relay one at a time: its signals arrive back to
- * back. The returned promise never rejects.
+ * Runs the joins and leaves that signals ask for one at a time: the signals
+ * arrive back to back. stop() does not wait in this queue. The returned promise
+ * never rejects.
  */
 function enqueue(relay: Relay, step: (relay: Relay) => Promise<void>): Promise<void> {
   relay.queue = relay.queue.then(async () => {

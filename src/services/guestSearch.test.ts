@@ -176,6 +176,8 @@ describe("guest search handler", () => {
     }
     expect(search).not.toHaveBeenCalled();
     expect(apiSearch).not.toHaveBeenCalled();
+    // Uncounted, so only the first is logged above debug
+    expect(warn).toHaveBeenCalledTimes(1);
 
     getSearchMethod.mockResolvedValue("api");
     expect(await handler.handle(request())).toHaveProperty("results");
@@ -308,6 +310,21 @@ describe("guest search handler", () => {
 
     expect(apiSearch).toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("gives up reading the search method when the read does not finish", async () => {
+    vi.useFakeTimers();
+    const handler = makeHandler();
+    getSearchMethod.mockReturnValueOnce(new Promise(() => {}));
+
+    const stuck = handler.handle(request({ requestId: "r1" }));
+    await vi.advanceTimersByTimeAsync(GUEST_SEARCH_TIMEOUT_MS);
+    expect(await stuck).toMatchObject({ error: { code: "SEARCH_FAILED" } });
+
+    // The next request reads the method again instead of waiting on the stuck read
+    getSearchMethod.mockResolvedValue("api");
+    apiSearch.mockResolvedValue([]);
+    expect(await handler.handle(request({ requestId: "r2" }))).toEqual({ requestId: "r2", results: [] });
   });
 
   it("warns once about payloads it cannot answer, without their content", async () => {
