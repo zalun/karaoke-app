@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-28
+
 ### Fixed
 - HomeKaraoke keeps receiving your guests' song requests and searches while its main window is minimized. Before, it stopped about 4 minutes after you minimized the window. Needs macOS 14 or newer
 
