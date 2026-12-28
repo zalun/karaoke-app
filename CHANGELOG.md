@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-28
+
 ### Added
 - While you host a session, the app answers your guests' song searches with the search method you set in Settings (#278). Guests get this once the website sends their searches to the app; until then nothing changes for them
 
