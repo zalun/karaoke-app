@@ -244,6 +244,8 @@ export function createGuestSearchHandler(deps: GuestSearchDeps): {
         }
         return failure(requestId, "NO_SEARCH_METHOD");
       }
+      // A later loss of the method is worth a warning again
+      warnedNoMethod = false;
 
       // Checked again and recorded with no await between: others ran meanwhile
       const retryAfter = waitFor(guestId);

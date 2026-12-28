@@ -312,6 +312,17 @@ describe("guest search handler", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("warns again when the search method is lost a second time", async () => {
+    const handler = makeHandler();
+    apiSearch.mockResolvedValue([]);
+    for (const method of ["none", "none", "api", "none", "none"] as const) {
+      getSearchMethod.mockResolvedValue(method);
+      await handler.handle(request());
+    }
+
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
   it("gives up reading the search method when the read does not finish", async () => {
     vi.useFakeTimers();
     const handler = makeHandler();
