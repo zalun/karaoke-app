@@ -355,6 +355,11 @@ clean-rust:
     rm -rf src-tauri/target/
     @echo "Rust target cleaned"
 
+# Needs `cargo install cargo-sweep`. The current build stays. Preview: `just sweep 7 --dry-run`.
+# Remove Rust build files not used for `days` days (default 7)
+sweep days="7" *args:
+    cd src-tauri && cargo sweep --time {{days}} {{args}}
+
 # Clean frontend build only
 clean-web:
     rm -rf dist/
